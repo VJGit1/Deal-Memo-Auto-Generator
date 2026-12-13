@@ -7,9 +7,18 @@ import {
   type Claim,
   type ClaimStatus,
   type EvidenceChunk,
+  type FinancialEvidence,
   type MemoSection,
   type SectionReviewState,
 } from "../types";
+
+function financialLocation(evidence: FinancialEvidence): string {
+  const { source, doc_name, page_number } = evidence;
+  if (source?.sheet) return [doc_name, source.sheet, source.cell].filter(Boolean).join(" · ");
+  if (doc_name.toLowerCase().endsWith(".pdf")) return `${doc_name} · PDF page ${page_number}`;
+  if (!source) return `${doc_name} · page ${page_number}`;
+  return [doc_name, source.cell ?? (source.line ? `line ${source.line}` : null)].filter(Boolean).join(" · ");
+}
 
 function claimQuotes(claim: Claim, evidence: EvidenceChunk[]): string {
   const byId = Object.fromEntries(evidence.map((e) => [e.id, e]));
@@ -218,7 +227,7 @@ function SectionEditor({
 
 export function ReviewPage() {
   const { result, busy, error, saveSection, reverify, approve } = usePipeline();
-  const [tab, setTab] = useState<"sections" | "financial" | "flags">("sections");
+  const [tab, setTab] = useState<"sections" | "financial" | "flags" | "coverage">("sections");
   const [traceIdx, setTraceIdx] = useState(0);
 
   if (!result) {
@@ -235,6 +244,7 @@ export function ReviewPage() {
   const traceSec = memo.sections[traceIdx];
   const traceClaims = traceSec?.claims ?? [];
   const traceChunks = traceSec?.evidence_chunks ?? [];
+  const financialReview = memo.financial_review ?? [];
 
   return (
     <div>
@@ -259,9 +269,9 @@ export function ReviewPage() {
       <MetricCards stats={stats} />
 
       <div className="tabs">
-        {(["sections", "financial", "flags"] as const).map((t) => (
+        {(["sections", "financial", "flags", "coverage"] as const).map((t) => (
           <button key={t} className={`tab ${tab === t ? "active" : ""}`} onClick={() => setTab(t)}>
-            {t === "sections" ? "Memo Sections" : t === "financial" ? "Financial Evidence" : "Flags"}
+            {{ sections: "Memo Sections", financial: "Financial Evidence", flags: "Flags", coverage: "Document Coverage" }[t]}
           </button>
         ))}
       </div>
@@ -330,7 +340,7 @@ export function ReviewPage() {
                   traceSec.financial_evidence.slice(0, 5).map((ev, i) => (
                     <div key={i}>
                       <span className="citation-chip">
-                        {ev.doc_name} p.{ev.page_number}
+                      {financialLocation(ev)}
                       </span>
                       <div className="quote-block">&ldquo;{ev.source_quote.slice(0, 300)}&rdquo;</div>
                     </div>
@@ -341,13 +351,16 @@ export function ReviewPage() {
         </div>
       )}
 
-      {tab === "financial" && (
+      {tab === "financial" && <>
+        {!allEvidence.length && <p>No figures passed the source checks.</p>}
+        {allEvidence.length > 0 && (
         <table className="fin-table">
           <thead>
             <tr>
               <th>Metric</th>
               <th>Value</th>
-              <th>FY</th>
+              <th>Period</th>
+              <th>Currency and basis</th>
               <th>Source</th>
             </tr>
           </thead>
@@ -357,19 +370,62 @@ export function ReviewPage() {
                 <td>{ev.metric_name}</td>
                 <td>{ev.value}</td>
                 <td>{ev.fiscal_year}</td>
+                <td>{[
+                  ev.currency,
+                  ev.scale && ev.scale > 1 ? `×${ev.scale.toLocaleString()}` : null,
+                  ev.unit,
+                  ev.basis,
+                ].filter(Boolean).join(" · ") || "—"}</td>
                 <td>
-                  {ev.doc_name} p.{ev.page_number}
+                  <details>
+                    <summary>{financialLocation(ev)}{!ev.source && " · Legacy citation"}</summary>
+                    <div className="quote-block">{ev.source_quote}</div>
+                    {ev.source?.context && ev.source.context !== ev.source_quote && (
+                      <div className="quote-block">{ev.source.context}</div>
+                    )}
+                  </details>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
+        )}
+        {financialReview.length > 0 && (
+          <div className="flag-card">
+            <h3>Financial extraction items to review</h3>
+            <ul>
+              {financialReview.map((item, index) => (
+                <li key={index}>
+                  {[item.document, item.sheet ?? (item.document.toLowerCase().endsWith(".pdf") ? `PDF page ${item.page}` : null), item.metric, item.value].filter(Boolean).join(" · ")}
+                  {" — "}{item.reason}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </>}
+
+      {tab === "coverage" && (
+        <div>
+          {!memo.document_coverage?.length && <p>Coverage was not recorded for this run.</p>}
+          {memo.document_coverage?.map((source) => (
+            <details className="flag-card" key={source.document} open={source.unreadable.length > 0 || source.warnings.length > 0 || source.skipped.length > 0}>
+              <summary>
+                {source.document} · {source.read.length}/{source.available.length} {source.unit}{source.available.length === 1 ? "" : "s"} read
+              </summary>
+              {source.read.length > 0 && <p>Read {source.read.join(", ")}</p>}
+              {source.unreadable.length > 0 && <p>Unreadable {source.unreadable.join(", ")}</p>}
+              {source.skipped.length > 0 && <p>Skipped {source.skipped.join(", ")}</p>}
+              {source.warnings.map((warning, index) => <p key={index}>{warning}</p>)}
+            </details>
+          ))}
+        </div>
       )}
 
       {tab === "flags" && (
         <div>
           {memo.flags.length === 0 ? (
-            <p style={{ color: "var(--green)" }}>No cross-document discrepancies detected.</p>
+            <p>No discrepancies flagged among comparable figures.</p>
           ) : (
             memo.flags.map((f, i) => (
               <div key={i} className="flag-card">
