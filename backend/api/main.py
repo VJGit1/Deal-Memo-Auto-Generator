@@ -82,12 +82,18 @@ async def start_pipeline(
     template_path: Path | None = None
 
     saved = 0
+    names: set[str] = set()
     try:
         for uf in files:
             ext = Path(uf.filename or "").suffix.lower()
             if ext not in ALLOWED_EXTENSIONS:
-                continue
-            dest = raw_dir / (uf.filename or f"file{ext}")
+                raise HTTPException(status_code=400, detail="Every source must be a PDF, CSV, XLSX, DOCX, or TXT file.")
+            name = Path((uf.filename or "").replace("\\", "/")).name
+            name_key = name.casefold()
+            if name_key in names or name_key == "memo_template.docx":
+                raise HTTPException(status_code=400, detail=f"Duplicate or reserved source filename: {name}")
+            names.add(name_key)
+            dest = raw_dir / name
             dest.write_bytes(await uf.read())
             saved += 1
 
