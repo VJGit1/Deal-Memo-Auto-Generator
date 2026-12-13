@@ -35,6 +35,39 @@ export interface FinancialEvidence {
   source_quote: string;
   page_number: number;
   doc_name: string;
+  currency?: string | null;
+  scale?: number | null;
+  unit?: "percentage" | null;
+  basis?: string | null;
+  source?: {
+    chunk_id: string;
+    sheet: string | null;
+    cell: string | null;
+    line: number | null;
+    bbox: [number, number, number, number] | null;
+    row_label: string | null;
+    period_label: string;
+    context: string;
+  } | null;
+}
+
+export interface DocumentCoverage {
+  document: string;
+  unit: "page" | "sheet" | "document";
+  available: string[];
+  read: string[];
+  unreadable: string[];
+  skipped: string[];
+  warnings: string[];
+}
+
+export interface FinancialReviewItem {
+  document: string;
+  page: number;
+  sheet: string | null;
+  metric: string;
+  value: string;
+  reason: string;
 }
 
 export interface MemoSection {
@@ -51,6 +84,8 @@ export interface MemoSection {
 export interface MemoOutput {
   output_type: string;
   company_name: string;
+  document_coverage?: DocumentCoverage[];
+  financial_review?: FinancialReviewItem[];
   sections: MemoSection[];
   flags: string[];
   evidence_appendix: Array<{
