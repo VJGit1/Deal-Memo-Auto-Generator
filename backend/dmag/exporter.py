@@ -160,7 +160,7 @@ class Exporter:
             if sec.financial_evidence:
                 lines.append("")
                 for ev in sec.financial_evidence:
-                    lines.append(f"  • {ev.metric_name}: {ev.value} ({ev.fiscal_year}) — {ev.doc_name} p.{ev.page_number}")
+                    lines.append(f"  • {ev.metric_name}: {ev.value} ({ev.fiscal_year}) — {_financial_location(ev)}")
             lines.append("")
         return "\n".join(lines)
 
@@ -169,13 +169,14 @@ class Exporter:
             return "No financial metrics extracted."
         lines = ["Metric | Value | Fiscal Year | Source", "--- | --- | --- | ---"]
         for ev in evidence:
-            lines.append(f"{ev.metric_name} | {ev.value} | {ev.fiscal_year} | {ev.doc_name} p.{ev.page_number}")
+            lines.append(f"{ev.metric_name} | {ev.value} | {ev.fiscal_year} | {_financial_location(ev)}")
         return "\n".join(lines)
 
     def _format_appendix(self, appendix: list[dict]) -> str:
         lines = ["Citation → Exact quote (audit trail):", ""]
         for i, item in enumerate(appendix, 1):
-            lines.append(f"{i}. [{item['doc']} p.{item['page']}] {item['metric']}")
+            location = item.get("location") or f"{item['doc']} p.{item['page']}"
+            lines.append(f"{i}. [{location}] {item['metric']}")
             lines.append(f'   "{item["quote"]}"')
             lines.append("")
         return "\n".join(lines)
@@ -222,13 +223,32 @@ class Exporter:
                             "quote": "",
                         })
             for ev in sec.financial_evidence:
-                key = ("fin", ev.doc_name, ev.page_number, ev.metric_name)
+                location = _financial_location(ev)
+                key = ("fin", location, ev.metric_name, ev.fiscal_year, ev.value, ev.basis)
                 if key not in seen:
                     seen.add(key)
                     appendix.append({
                         "doc": ev.doc_name,
                         "page": ev.page_number,
                         "metric": ev.metric_name,
-                        "quote": ev.source_quote[:200] + ("..." if len(ev.source_quote) > 200 else ""),
+                        "quote": ev.source_quote,
+                        "location": location,
+                        "source": ev.source.model_dump() if ev.source else None,
                     })
         return appendix
+
+
+def _financial_location(evidence: FinancialEvidence) -> str:
+    source = evidence.source
+    parts = [evidence.doc_name]
+    if source and source.sheet:
+        parts.append(source.sheet)
+    elif evidence.doc_name.lower().endswith(".pdf"):
+        parts.append(f"PDF page {evidence.page_number}")
+    elif not source:
+        parts.append(f"p.{evidence.page_number}")
+    if source and source.cell:
+        parts.append(source.cell)
+    elif source and source.line and not evidence.doc_name.lower().endswith(".pdf"):
+        parts.append(f"line {source.line}")
+    return " · ".join(parts)
