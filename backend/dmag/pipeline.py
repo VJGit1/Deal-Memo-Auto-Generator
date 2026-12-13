@@ -90,11 +90,17 @@ def run_pipeline(
     _notify(on_progress, 1, "Ingesting due diligence documents...")
     ingestor = Ingestor(raw_dir=raw_dir)
     chunks = ingestor.ingest()
-    seen_docs = {c.doc_name for c in chunks}
-    doc_count = len(seen_docs)
+    doc_count = sum(bool(source.read) for source in ingestor.coverage)
     msg = f"Ingested {len(chunks)} chunks from {doc_count} document(s)"
     log.append(msg)
     _notify(on_progress, 1, msg)
+    for source in ingestor.coverage:
+        msg = (
+            f"{source.document}: read {len(source.read)}/{len(source.available)} "
+            f"({source.unit}), {len(source.unreadable)} unreadable, {len(source.skipped)} skipped"
+        )
+        log.append(msg)
+        _notify(on_progress, 1, msg)
 
     # Step 2: Semantic Chunking + hybrid index (Chroma dense + BM25)
     _notify(on_progress, 2, "Building hybrid embedding index for RAG retrieval...")
@@ -131,14 +137,9 @@ def run_pipeline(
     _notify(on_progress, 4, msg)
 
     # Step 5: Financial Auto-Fill
-    _notify(on_progress, 5, "Extracting financial metrics with Pydantic validation...")
-    extractor = FinancialExtractor(client)
-    all_evidence = []
-    index_docs = {dc.doc_name for dc, _ in index}
-    for doc_name in index_docs:
-        _notify(on_progress, 5, f"Extracting metrics from {doc_name}")
-        text = "\n\n".join(dc.text for dc, _ in index if dc.doc_name == doc_name)
-        all_evidence.extend(extractor.extract(text, doc_name))
+    _notify(on_progress, 5, "Checking proposed financial figures against source text and tables...")
+    extractor = FinancialExtractor(client, job_id=job_id)
+    all_evidence = extractor.extract(chunks)
 
     fin_keywords = ("financial", "metric", "kpi", "figure", "performance", "historical", "accounting")
     attached = False
@@ -151,7 +152,7 @@ def run_pipeline(
     if not attached and sections and all_evidence:
         sections[0].financial_evidence = all_evidence
 
-    msg = f"Extracted {len(all_evidence)} financial evidence record(s)"
+    msg = f"Verified {len(all_evidence)} financial figure(s); {len(extractor.review)} item(s) require review"
     log.append(msg)
     _notify(on_progress, 5, msg)
 
@@ -195,7 +196,7 @@ def run_pipeline(
             log.append(f"FLAG: {f}")
         _notify(on_progress, 6, f"Found {flag_count} reconciliation flag(s)")
     else:
-        msg = "No cross-document discrepancies detected"
+        msg = "No discrepancies flagged among comparable verified figures"
         log.append(msg)
         _notify(on_progress, 6, msg)
 
@@ -214,6 +215,8 @@ def run_pipeline(
     memo = MemoOutput(
         output_type="memo",
         company_name=company_name,
+        document_coverage=ingestor.coverage,
+        financial_review=extractor.review,
         sections=sections,
         flags=flags,
         evidence_appendix=appendix,
