@@ -40,8 +40,6 @@ RERANK_CANDIDATES = 20  # hybrid candidate pool before cutting to TOP_K
 EMBED_BATCH_SIZE = 16
 EMBED_MAX_RETRIES = 5
 RRF_K = 60  # Reciprocal Rank Fusion constant
-MAX_PAGES_PER_PDF = 25
-MAX_TEXT_CHARS = 60000
 
 # Quality & Safety (Human-in-the-Loop)
 CONFIDENCE_THRESHOLD = 0.7  # Below this → mandatory manual review
