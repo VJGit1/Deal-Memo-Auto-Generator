@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import uuid
+from base64 import b64decode, b64encode
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -79,6 +80,24 @@ def _events_key(job_id: str) -> str:
 
 def _result_key(job_id: str) -> str:
     return f"dmag:job:{job_id}:result"
+
+
+def _source_page_key(job_id: str, page_id: int) -> str:
+    return f"dmag:job:{job_id}:source-page:{page_id}"
+
+
+def save_source_page(job_id: str, page_id: int, image: bytes) -> None:
+    get_redis().set(_source_page_key(job_id, page_id), b64encode(image).decode("ascii"), ex=JOB_TTL_SEC)
+
+
+def load_source_page(job_id: str, page_id: int) -> bytes | None:
+    encoded = get_redis().get(_source_page_key(job_id, page_id))
+    return b64decode(encoded) if encoded else None
+
+
+def _refresh_source_pages(r: redis.Redis, job_id: str, result_payload: dict[str, Any]) -> None:
+    for page_id in {preview["page_id"] for preview in result_payload.get("source_previews", {}).values()}:
+        r.expire(_source_page_key(job_id, page_id), JOB_TTL_SEC)
 
 
 def _touch_ttl(r: redis.Redis, job_id: str) -> None:
@@ -236,6 +255,7 @@ def set_error(job_id: str, error: str, error_code: ErrorCode | str = ErrorCode.P
 def set_complete(job_id: str, result_payload: dict[str, Any]) -> None:
     r = get_redis()
     r.set(_result_key(job_id), json.dumps(result_payload))
+    _refresh_source_pages(r, job_id, result_payload)
     r.hset(_meta_key(job_id), mapping={"status": "complete", "error": "", "error_code": ""})
     push_event(job_id, 8, 8, "Pipeline complete", status="complete")
     _touch_ttl(r, job_id)
@@ -246,6 +266,7 @@ def save_result(job_id: str, result_payload: dict[str, Any]) -> None:
     """Update result JSON in Redis without changing status (HITL edits / re-export)."""
     r = get_redis()
     r.set(_result_key(job_id), json.dumps(result_payload))
+    _refresh_source_pages(r, job_id, result_payload)
     _touch_ttl(r, job_id)
     logger.info("job_result_saved", job_id=job_id, step="hitl")
 
@@ -314,6 +335,7 @@ def execute_pipeline(job_id: str) -> dict[str, Any]:
 
     from dmag.config import TEMPLATE_PATH as DEFAULT_TEMPLATE
     from dmag.pipeline import run_pipeline
+    from dmag.source_preview import capture_source_previews
 
     t0 = time.perf_counter()
     job = get_job(job_id)
@@ -346,8 +368,13 @@ def execute_pipeline(job_id: str) -> dict[str, Any]:
             on_progress=on_progress,
             job_id=job_id,
         )
+        on_progress(8, 8, "Preparing cited PDF pages for review...")
+        previews = capture_source_previews(
+            job.raw_dir, result.memo, lambda page_id, image: save_source_page(job_id, page_id, image)
+        )
         payload = {
             "memo": result.memo.model_dump(),
+            "source_previews": previews,
             "stats": {
                 "doc_count": result.doc_count,
                 "chunk_count": result.chunk_count,
