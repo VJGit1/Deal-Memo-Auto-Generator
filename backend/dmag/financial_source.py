@@ -32,6 +32,8 @@ _TABLE_QUALIFIER = re.compile(
 )
 _CURRENCY_CODE = re.compile(r"(?<![A-Za-z])(?:USD|EUR|GBP|CAD|AUD|JPY|CHF)(?![A-Za-z])", re.I)
 _SYMBOL = re.compile(r"[$€£¥]")
+_FOOTNOTE = re.compile(r"\(\d+\)|\[\d+\]")
+_REPORTING_HEADER = re.compile(r"actuals?|historical|projected|estimated|forecast|pro[ -]forma|adjusted", re.I)
 _CONNECTORS = re.compile(
     r"\b(?:was|were|is|are|of|for|in|at|stood|totaled|totalled|reached|amounted|to|reported|"
     r"estimated|projected|forecast|actual|historical|adjusted|pro\s+forma|consolidated|"
@@ -74,8 +76,19 @@ def verify_figure(proposal: ProposedFigure, chunk: DocChunk) -> FinancialEvidenc
         flags.append("pro forma")
     if re.search(r"\badj\.?\b|\badjusted\b", source_context, re.I):
         flags.append("adjusted")
-    if re.search(r"\bestimated\b|\bprojected\b|\bforecast\b|\d[EF]\b", f"{period} {source.context}", re.I):
-        flags.append("projected")
+    status_context = f"{source.period_label} {source.reporting_header or ''}" if chunk.rows else source.context
+    if re.search(r"\dE\b|\bestimat(?:e|ed)\b", status_context, re.I):
+        status = "estimated"
+    elif re.search(r"\dF\b|\bforecast\b", status_context, re.I):
+        status = "forecast"
+    elif re.search(r"\dP\b|\bprojected\b", status_context, re.I):
+        status = "projected"
+    elif re.search(r"\dA\b|\bhistorical\b|\bactuals?\b", status_context, re.I) or (
+        chunk.rows and any(line.lower().startswith("historical ") for line in chunk.context.splitlines())
+    ):
+        status = "historical"
+    else:
+        status = None
     evidence = FinancialEvidence(
         metric_name=source.row_label or proposal.metric_name.strip(),
         value=raw_value,
@@ -88,6 +101,7 @@ def verify_figure(proposal: ProposedFigure, chunk: DocChunk) -> FinancialEvidenc
         scale=scale,
         unit="percentage" if is_percentage else None,
         basis=", ".join(flags) or None,
+        reporting_status=status,
     )
     if normalized_figure(evidence) is None:
         raise ValueError("The source value could not be normalized safely.")
@@ -105,10 +119,20 @@ def _table_source(proposal: ProposedFigure, chunk: DocChunk) -> tuple[str, str, 
         # A plain four-digit amount can be a value if the table headers prove it.
         if not re.fullmatch(r"\d{4}", cell.text):
             raise ValueError("The selected cell does not contain a financial value.")
-    labels = [c.text for c in row[:col_index] if c.text and not _PERIOD.fullmatch(c.text)]
+    labels = []
+    label_cell_for_bbox = None
+    for label_cell in row[:col_index]:
+        if _PERIOD.fullmatch(label_cell.text) or _NUMBER.fullmatch(label_cell.text):
+            break
+        if label_cell.text:
+            labels.append(label_cell.text)
+            if label_cell_for_bbox is None:
+                label_cell_for_bbox = label_cell
     if not labels or not _same_label(labels[0], proposal.metric_name):
         raise ValueError("The proposed metric does not match the selected row label.")
     period = ""
+    period_label = ""
+    period_bbox = None
     header_context = []
     for header_index in range(row_index - 1, -1, -1):
         header = chunk.rows[header_index]
@@ -123,6 +147,8 @@ def _table_source(proposal: ProposedFigure, chunk: DocChunk) -> tuple[str, str, 
         ))
         if period_match and period_header:
             period = period_match[0]
+            period_label = value_heading
+            period_bbox = header[col_index].bbox
             header_context.append(value_heading)
             break
         if re.fullmatch(r"(?:value|amount|balance|actual|reported)(?:\s*\([^)]*\))?", value_heading, re.I):
@@ -132,23 +158,36 @@ def _table_source(proposal: ProposedFigure, chunk: DocChunk) -> tuple[str, str, 
                     match = _PERIOD.search(row[index].text)
                     if match:
                         period = match[0]
+                        period_label = row[index].text
+                        period_bbox = row[index].bbox
                         header_context.append(value_heading)
                         break
             if period:
                 break
     if not period:
         raise ValueError("No period header could be tied to the selected column.")
+    reporting_header = None
     for heading in chunk.rows[max(0, header_index - 5):header_index]:
         populated = [cell.text for cell in heading if cell.text]
-        if len(populated) == 1 and _TABLE_QUALIFIER.fullmatch(populated[0]):
+        if col_index < len(heading) and _REPORTING_HEADER.fullmatch(heading[col_index].text):
+            reporting_header = heading[col_index].text
+            header_context.append(reporting_header)
+        elif len(populated) == 1 and _TABLE_QUALIFIER.fullmatch(populated[0]) and not _REPORTING_HEADER.fullmatch(populated[0]):
             header_context.append(populated[0])
         elif col_index < len(heading) and _TABLE_QUALIFIER.fullmatch(heading[col_index].text):
             header_context.append(heading[col_index].text)
-    context = "\n".join(part for part in (chunk.context, *header_context, *labels[1:]) if part)
+    markers = _FOOTNOTE.findall(period_label) + _FOOTNOTE.findall(labels[0])
+    table_context = [
+        line for line in chunk.context.splitlines()
+        if not _FOOTNOTE.match(line.strip()) or any(line.lstrip().startswith(marker) for marker in markers)
+    ]
+    context = "\n".join(dict.fromkeys(part for part in (*table_context, *header_context, *labels[1:]) if part))
     quote = " | ".join(c.text for c in row)
     return cell.text, period, quote, FinancialSource(
         chunk_id=chunk.chunk_id, sheet=chunk.sheet, cell=cell.address, bbox=cell.bbox,
-        row_label=labels[0], period_label=period, context=context,
+        row_label_bbox=label_cell_for_bbox.bbox if label_cell_for_bbox else None,
+        period_label_bbox=period_bbox,
+        row_label=labels[0], period_label=period_label, reporting_header=reporting_header, context=context,
     )
 
 
