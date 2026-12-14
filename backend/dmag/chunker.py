@@ -3,7 +3,7 @@ Step 2: Semantic Chunking + Hybrid Retrieval.
 
 Recursive/semantic splitter with overlap; table rows stay atomic.
 Dense (Gemini → Chroma) + BM25 fused via Reciprocal Rank Fusion.
-Fails loudly on embed errors (no zero-vector fallback).
+Each index uses one embedding model or the local fallback for all vectors.
 """
 
 from __future__ import annotations
@@ -135,6 +135,7 @@ class Chunker:
         self._bm25: BM25Okapi | None = None
         self._tokenized: list[list[str]] = []
         self._chroma_collection = None
+        self._embedding_model: str | None = None
 
     def build_index(self, chunks: list[DocChunk]) -> list[tuple[DocChunk, list[float]]]:
         """Split long texts, embed in batches, persist to Chroma + BM25."""
@@ -146,6 +147,7 @@ class Chunker:
             self._bm25 = None
             self._tokenized = []
             self._chroma_collection = None
+            self._embedding_model = None
             return []
 
         texts = [dc.text for dc in expanded]
@@ -277,37 +279,23 @@ class Chunker:
     # ------------------------------------------------------------------
 
     def _embed_batch(self, texts: list[str]) -> list[list[float]]:
-        if not texts:
-            return []
-        all_embs: list[list[float]] = []
-        for start in range(0, len(texts), EMBED_BATCH_SIZE):
-            batch = texts[start : start + EMBED_BATCH_SIZE]
-            all_embs.extend(self._embed_texts(batch))
-        return all_embs
-
-    def _embed_texts(self, texts: list[str]) -> list[list[float]]:
         last_err: Exception | None = None
         for model in EMBED_MODELS:
+            embeddings: list[list[float]] = []
             try:
-                contents = texts if len(texts) > 1 else texts[0]
-                r = embed_content(
-                    self.client,
-                    model=model,
-                    contents=contents,
-                    max_retries=EMBED_MAX_RETRIES,
-                    step="embed",
-                )
-                embs = parse_embeddings(r, expected=len(texts))
-                if embs is not None:
-                    return embs
-                last_err = EmbeddingError(
-                    f"Embedding response missing values for model={model}"
-                )
-            except Exception as e:
-                last_err = e
-                if is_retryable(e):
-                    continue
-                # Non-retryable for this model — try next embed model
+                for start in range(0, len(texts), EMBED_BATCH_SIZE):
+                    batch = texts[start : start + EMBED_BATCH_SIZE]
+                    batch_embeddings = self._embed_texts(model, batch)
+                    expected_dim = len(embeddings[0] if embeddings else batch_embeddings[0])
+                    if any(len(vector) != expected_dim for vector in batch_embeddings):
+                        raise EmbeddingError(f"Embedding dimension changed for model={model}")
+                    embeddings.extend(batch_embeddings)
+            except Exception as exc:
+                last_err = exc
+                logger.warning("Embedding index build failed with %s: %s", model, exc)
+                continue
+            self._embedding_model = model
+            return embeddings
         if os.getenv("STRICT_EMBED", "0") == "1":
             raise EmbeddingError(
                 f"Failed to embed {len(texts)} text(s) after retries "
@@ -320,10 +308,29 @@ class Chunker:
             EMBED_MODELS,
             last_err,
         )
+        self._embedding_model = None
         return [deterministic_local_embedding(t) for t in texts]
 
+    def _embed_texts(self, model: str, texts: list[str]) -> list[list[float]]:
+        response = embed_content(
+            self.client,
+            model=model,
+            contents=texts if len(texts) > 1 else texts[0],
+            max_retries=EMBED_MAX_RETRIES,
+            step="embed",
+        )
+        embeddings = parse_embeddings(response, expected=len(texts))
+        if embeddings is None:
+            raise EmbeddingError(f"Embedding response missing values for model={model}")
+        return embeddings
+
     def _embed_query(self, query: str) -> list[float]:
-        return self._embed_texts([query])[0]
+        if self._embedding_model is None:
+            return deterministic_local_embedding(query)
+        vector = self._embed_texts(self._embedding_model, [query])[0]
+        if len(vector) != len(self._embeddings[0]):
+            raise EmbeddingError(f"Query embedding dimension changed for model={self._embedding_model}")
+        return vector
 
     # ------------------------------------------------------------------
     # Retrieval
@@ -331,7 +338,13 @@ class Chunker:
 
     def _dense_retrieve(self, query: str, n: int) -> list[tuple[int, float]]:
         """Return (chunk_index, score) sorted by descending similarity."""
-        query_emb = self._embed_query(query)
+        try:
+            query_emb = self._embed_query(query)
+        except Exception as exc:
+            if os.getenv("STRICT_EMBED", "0") == "1":
+                raise
+            logger.warning("Query embedding failed; using keyword retrieval: %s", exc)
+            return []
 
         if self._chroma_collection is not None:
             try:
