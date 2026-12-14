@@ -17,6 +17,9 @@ from .schema import DocumentCoverage
 
 _BLOCK_SIZE = 7_000
 _PERIOD_HEADER = re.compile(r"\b(?:FY\s*)?(?:19|20)\d{2}\b", re.I)
+_TABLE_PERIOD = re.compile(r"(?:FY\s*)?(?:19|20)\d{2}[AEFP]?(?:\s*(?:\(\d+\)|\[\d+\]))?", re.I)
+_TABLE_UNIT = re.compile(r"\bin\s+(?:thousands|millions|billions)\b", re.I)
+_TABLE_FOOTNOTE = re.compile(r"^\s*(?:\(\d+\)|\[\d+\])")
 
 
 class Ingestor:
@@ -190,9 +193,23 @@ def _pdf_page(name: str, number: int, page, coverage: DocumentCoverage) -> list[
             # Keep nearby currency/scale labels and footnotes attached to the table.
             above = [line["text"] for line in lines if 0 <= table.bbox[1] - line["bottom"] <= 65]
             below = [line["text"] for line in lines if 0 <= line["top"] - table.bbox[3] <= 65]
+            # Borderless grids can absorb captions and split their words across cells.
+            # Use the original PDF text line for unit labels and note markers.
+            period_rows = [row for row in rows if sum(bool(_TABLE_PERIOD.fullmatch(c.text)) for c in row) >= 2]
+            header_top = next((c.bbox[1] for row in period_rows for c in row if c.bbox), table.bbox[1])
+            contextual = [
+                line["text"] for line in lines
+                if line["x0"] < table.bbox[2] and line["x1"] > table.bbox[0]
+                and (
+                    0 <= header_top - line["top"] <= 85
+                    and (_TABLE_UNIT.search(line["text"]) or re.match(r"^historical\b", line["text"], re.I))
+                    or table.bbox[1] <= line["top"] <= table.bbox[3] + 35
+                    and _TABLE_FOOTNOTE.match(line["text"])
+                )
+            ]
             extracted.extend(_table_chunks(
                 name, f"{key}_t{index}", rows, page=number,
-                context="\n".join(above[-5:] + below[:4]),
+                context="\n".join(dict.fromkeys(above[-5:] + contextual + below[:4])),
             ))
         chunks.extend(extracted)
     except Exception as exc:
