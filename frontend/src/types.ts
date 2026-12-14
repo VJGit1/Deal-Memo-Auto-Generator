@@ -39,6 +39,7 @@ export interface FinancialEvidence {
   scale?: number | null;
   unit?: "percentage" | null;
   basis?: string | null;
+  reporting_status?: "historical" | "estimated" | "forecast" | "projected" | null;
   source?: {
     chunk_id: string;
     sheet: string | null;
@@ -47,6 +48,7 @@ export interface FinancialEvidence {
     bbox: [number, number, number, number] | null;
     row_label: string | null;
     period_label: string;
+    reporting_header?: string | null;
     context: string;
   } | null;
 }
@@ -68,6 +70,14 @@ export interface FinancialReviewItem {
   metric: string;
   value: string;
   reason: string;
+}
+
+export interface SourcePreview {
+  page_id: number;
+  highlights: Array<{
+    kind: "value" | "passage" | "row" | "period";
+    box: [number, number, number, number];
+  }>;
 }
 
 export interface MemoSection {
@@ -140,6 +150,7 @@ export interface PipelineResult {
   status: string;
   memo: MemoOutput;
   stats: PipelineStats;
+  source_previews?: Record<number, SourcePreview>;
   download_urls: {
     docx: string;
     json: string;
