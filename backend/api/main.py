@@ -16,7 +16,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sse_starlette.sse import EventSourceResponse
 
 from dmag.gemini_client import configure_logging
@@ -27,6 +27,7 @@ from api.jobs import (
     enqueue_pipeline,
     gemini_key_present,
     get_job,
+    load_source_page,
     redis_healthy,
 )
 from api.review import (
@@ -226,9 +227,25 @@ async def pipeline_result(job_id: str) -> dict:
         "status": "complete",
         "memo": result["memo"],
         "stats": result["stats"],
+        "source_previews": result.get("source_previews", {}),
         "download_urls": download_urls,
         **review_payload(job, state),
     }
+
+
+@app.get("/api/pipeline/{job_id}/source-page/{page_id}")
+def source_page(job_id: str, page_id: int) -> Response:
+    """Serve only a cited page captured for this completed job."""
+    job = get_job(job_id)
+    if job is None or job.status != "complete" or not job.result:
+        raise HTTPException(status_code=404, detail="Source preview is unavailable.")
+    previews = job.result.get("source_previews", {})
+    if not any(preview["page_id"] == page_id for preview in previews.values()):
+        raise HTTPException(status_code=404, detail="Source preview is unavailable.")
+    image = load_source_page(job_id, page_id)
+    if image is None:
+        raise HTTPException(status_code=404, detail="Source preview has expired.")
+    return Response(content=image, media_type="image/png", headers={"Cache-Control": "private, no-store"})
 
 
 @app.get("/api/pipeline/{job_id}/download/docx")
