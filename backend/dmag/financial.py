@@ -213,4 +213,6 @@ class Reconciler:
     def _comparable(a: FinancialEvidence, b: FinancialEvidence) -> bool:
         if a.source is None or b.source is None:
             return a.source is None and b.source is None
-        return (a.currency, a.unit, a.basis) == (b.currency, b.unit, b.basis)
+        return (a.currency, a.unit, a.basis, a.reporting_status) == (
+            b.currency, b.unit, b.basis, b.reporting_status
+        )
