@@ -83,8 +83,11 @@ class FinancialSource(BaseModel):
     cell: str | None = None
     line: int | None = None
     bbox: tuple[float, float, float, float] | None = None
+    row_label_bbox: tuple[float, float, float, float] | None = None
+    period_label_bbox: tuple[float, float, float, float] | None = None
     row_label: str | None = None
     period_label: str
+    reporting_header: str | None = None
     context: str = ""
 
 
@@ -140,6 +143,7 @@ class FinancialEvidence(BaseModel):
     scale: int | None = None
     unit: Literal["percentage"] | None = None
     basis: str | None = None
+    reporting_status: Literal["historical", "estimated", "forecast", "projected"] | None = None
 
 
 # --- Memo section: proposal format ---
