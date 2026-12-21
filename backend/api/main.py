@@ -16,7 +16,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sse_starlette.sse import EventSourceResponse
 
 from dmag.gemini_client import configure_logging
@@ -27,6 +27,7 @@ from api.jobs import (
     enqueue_pipeline,
     gemini_key_present,
     get_job,
+    load_source_page,
     redis_healthy,
 )
 from api.review import (
@@ -82,12 +83,18 @@ async def start_pipeline(
     template_path: Path | None = None
 
     saved = 0
+    names: set[str] = set()
     try:
         for uf in files:
             ext = Path(uf.filename or "").suffix.lower()
             if ext not in ALLOWED_EXTENSIONS:
-                continue
-            dest = raw_dir / (uf.filename or f"file{ext}")
+                raise HTTPException(status_code=400, detail="Every source must be a PDF, CSV, XLSX, DOCX, or TXT file.")
+            name = Path((uf.filename or "").replace("\\", "/")).name
+            name_key = name.casefold()
+            if name_key in names or name_key == "memo_template.docx":
+                raise HTTPException(status_code=400, detail=f"Duplicate or reserved source filename: {name}")
+            names.add(name_key)
+            dest = raw_dir / name
             dest.write_bytes(await uf.read())
             saved += 1
 
@@ -220,9 +227,25 @@ async def pipeline_result(job_id: str) -> dict:
         "status": "complete",
         "memo": result["memo"],
         "stats": result["stats"],
+        "source_previews": result.get("source_previews", {}),
         "download_urls": download_urls,
         **review_payload(job, state),
     }
+
+
+@app.get("/api/pipeline/{job_id}/source-page/{page_id}")
+def source_page(job_id: str, page_id: int) -> Response:
+    """Serve only a cited page captured for this completed job."""
+    job = get_job(job_id)
+    if job is None or job.status != "complete" or not job.result:
+        raise HTTPException(status_code=404, detail="Source preview is unavailable.")
+    previews = job.result.get("source_previews", {})
+    if not any(preview["page_id"] == page_id for preview in previews.values()):
+        raise HTTPException(status_code=404, detail="Source preview is unavailable.")
+    image = load_source_page(job_id, page_id)
+    if image is None:
+        raise HTTPException(status_code=404, detail="Source preview has expired.")
+    return Response(content=image, media_type="image/png", headers={"Cache-Control": "private, no-store"})
 
 
 @app.get("/api/pipeline/{job_id}/download/docx")

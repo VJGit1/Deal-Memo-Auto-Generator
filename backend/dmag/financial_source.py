@@ -1,0 +1,290 @@
+"""Verify proposed financial figures against parsed source text and cells."""
+
+import re
+from math import isfinite
+
+from pydantic import BaseModel, Field
+
+from .models import DocChunk
+from .normalize import canonical_period, parse_numeric_value
+from .schema import FinancialEvidence, FinancialSource
+
+_PERIOD = re.compile(
+    r"(?<!\w)(?:Q[1-4]\s*(?:FY\s*)?'?(?:\d{4}|\d{2})|FY\s*'?\d{2,4}|"
+    r"(?:19|20)\d{2}|TTM|LTM)(?:\s?(?:E|A|F|P)\b)?(?!\w)", re.I
+)
+_NUMBER = re.compile(
+    r"(?<![\w.,])\(?[+\-−]?\s*(?:(?:USD|EUR|GBP|CAD|AUD|JPY|CHF|[$€£¥])\s*)?"
+    r"\d[\d,]*(?:\.\d+)?(?:\s?(?:%|[KMBT]|MM|BN|thousand|million|billion)(?!\w))?"
+    r"\s*\)?(?![\w]|[.,]\d)", re.I
+)
+_SCALE_WORDS = {
+    "thousand": 1_000, "million": 1_000_000, "billion": 1_000_000_000,
+    "k": 1_000, "m": 1_000_000, "mm": 1_000_000, "b": 1_000_000_000,
+    "bn": 1_000_000_000, "t": 1_000_000_000_000,
+}
+_SUFFIX = re.compile(r"(?<=\d)\s*(thousand|million|billion|mm|bn|[kmbt])\s*\)?$", re.I)
+_CONTEXT_SCALE = re.compile(r"\b(?:in|amounts in)\s+(thousands|millions|billions)\b", re.I)
+_TABLE_QUALIFIER = re.compile(
+    r"^(?:\(?\s*(?:(?:USD|EUR|GBP|CAD|AUD|JPY|CHF|[$€£¥])\s*)?in\s+"
+    r"(?:thousands|millions|billions)\s*\)?|actual|historical|projected|forecast|pro[ -]forma|adjusted)$",
+    re.I,
+)
+_CURRENCY_CODE = re.compile(r"(?<![A-Za-z])(?:USD|EUR|GBP|CAD|AUD|JPY|CHF)(?![A-Za-z])", re.I)
+_SYMBOL = re.compile(r"[$€£¥]")
+_FOOTNOTE = re.compile(r"\(\d+\)|\[\d+\]")
+_REPORTING_HEADER = re.compile(r"actuals?|historical|projected|estimated|forecast|pro[ -]forma|adjusted", re.I)
+_CONNECTORS = re.compile(
+    r"\b(?:was|were|is|are|of|for|in|at|stood|totaled|totalled|reached|amounted|to|reported|"
+    r"estimated|projected|forecast|actual|historical|adjusted|pro\s+forma|consolidated|"
+    r"approximately|about|as|ended|fiscal|year)\b|[\s:;,=–—-]+", re.I
+)
+
+
+class ProposedFigure(BaseModel):
+    chunk_id: str
+    row: int = Field(ge=1)
+    column: int | None = None
+    metric_name: str
+    value: str
+    fiscal_year: str
+    quote: str = ""
+
+
+def verify_figure(proposal: ProposedFigure, chunk: DocChunk) -> FinancialEvidence:
+    """Derive a financial record from one verified cell or one unambiguous sentence."""
+    if chunk.rows:
+        raw_value, period, quote, source = _table_source(proposal, chunk)
+    else:
+        raw_value, period, quote, source = _text_source(proposal, chunk)
+    if _period_key(period) != _period_key(proposal.fiscal_year) or not _period_key(period):
+        raise ValueError("The proposed period does not match the source period.")
+    if _canonical_value(raw_value) != _canonical_value(proposal.value):
+        raise ValueError("The proposed value does not match the source figure.")
+    source_context = " ".join((raw_value, period, source.row_label or "", source.context))
+    codes = {code.upper() for code in _CURRENCY_CODE.findall(source_context)}
+    symbols = set(_SYMBOL.findall(source_context))
+    code = next(iter(codes), None)
+    symbol = next(iter(symbols), None)
+    expected_symbol = {"USD": "$", "CAD": "$", "AUD": "$", "EUR": "€", "GBP": "£", "JPY": "¥"}.get(code)
+    if len(codes) > 1 or len(symbols) > 1 or (code and symbol and symbol != expected_symbol):
+        raise ValueError("Currency is ambiguous in the source context.")
+    is_percentage = any("%" in text for text in (raw_value, source.row_label or "", source.period_label))
+    scale = None if is_percentage else _scale(raw_value, source_context)
+    flags = []
+    if re.search(r"\bpro[ -]forma\b|\bPF\b", source_context, re.I):
+        flags.append("pro forma")
+    if re.search(r"\badj\.?\b|\badjusted\b", source_context, re.I):
+        flags.append("adjusted")
+    status_context = f"{source.period_label} {source.reporting_header or ''}" if chunk.rows else source.context
+    if re.search(r"\dE\b|\bestimat(?:e|ed)\b", status_context, re.I):
+        status = "estimated"
+    elif re.search(r"\dF\b|\bforecast\b", status_context, re.I):
+        status = "forecast"
+    elif re.search(r"\dP\b|\bprojected\b", status_context, re.I):
+        status = "projected"
+    elif re.search(r"\dA\b|\bhistorical\b|\bactuals?\b", status_context, re.I) or (
+        chunk.rows and any(line.lower().startswith("historical ") for line in chunk.context.splitlines())
+    ):
+        status = "historical"
+    else:
+        status = None
+    evidence = FinancialEvidence(
+        metric_name=source.row_label or proposal.metric_name.strip(),
+        value=raw_value,
+        fiscal_year=period,
+        source_quote=quote,
+        page_number=chunk.page,
+        doc_name=chunk.doc_name,
+        source=source,
+        currency=None if is_percentage else code or symbol,
+        scale=scale,
+        unit="percentage" if is_percentage else None,
+        basis=", ".join(flags) or None,
+        reporting_status=status,
+    )
+    if normalized_figure(evidence) is None:
+        raise ValueError("The source value could not be normalized safely.")
+    return evidence
+
+
+def _table_source(proposal: ProposedFigure, chunk: DocChunk) -> tuple[str, str, str, FinancialSource]:
+    row_index = proposal.row - 1
+    col_index = (proposal.column or 0) - 1
+    if not 0 <= row_index < len(chunk.rows) or not 0 <= col_index < len(chunk.rows[row_index]):
+        raise ValueError("The proposed table cell is outside the supplied source.")
+    row = chunk.rows[row_index]
+    cell = row[col_index]
+    if not _NUMBER.fullmatch(cell.text) or _PERIOD.fullmatch(cell.text):
+        # A plain four-digit amount can be a value if the table headers prove it.
+        if not re.fullmatch(r"\d{4}", cell.text):
+            raise ValueError("The selected cell does not contain a financial value.")
+    labels = []
+    label_cell_for_bbox = None
+    for label_cell in row[:col_index]:
+        if _PERIOD.fullmatch(label_cell.text) or _NUMBER.fullmatch(label_cell.text):
+            break
+        if label_cell.text:
+            labels.append(label_cell.text)
+            if label_cell_for_bbox is None:
+                label_cell_for_bbox = label_cell
+    if not labels or not _same_label(labels[0], proposal.metric_name):
+        raise ValueError("The proposed metric does not match the selected row label.")
+    period = ""
+    period_label = ""
+    period_bbox = None
+    header_context = []
+    for header_index in range(row_index - 1, -1, -1):
+        header = chunk.rows[header_index]
+        if col_index >= len(header):
+            continue
+        value_heading = header[col_index].text
+        period_match = _PERIOD.search(value_heading)
+        headings_with_periods = sum(bool(_PERIOD.fullmatch(c.text)) for c in header)
+        period_header = headings_with_periods >= 2 or not header[0].text or bool(re.match(
+            r"(?:metric|line item|description|fiscal|financial|year|period|quarter|ending|as of|in |\()",
+            header[0].text, re.I,
+        ))
+        if period_match and period_header:
+            period = period_match[0]
+            period_label = value_heading
+            period_bbox = header[col_index].bbox
+            header_context.append(value_heading)
+            break
+        if re.fullmatch(r"(?:value|amount|balance|actual|reported)(?:\s*\([^)]*\))?", value_heading, re.I):
+            for index, heading in enumerate(header[:col_index]):
+                heading_text = heading.text.replace("_", " ")
+                if index < len(row) and re.fullmatch(r"(?:fiscal\s+)?(?:year|period|date|fy)", heading_text, re.I):
+                    match = _PERIOD.search(row[index].text)
+                    if match:
+                        period = match[0]
+                        period_label = row[index].text
+                        period_bbox = row[index].bbox
+                        header_context.append(value_heading)
+                        break
+            if period:
+                break
+    if not period:
+        raise ValueError("No period header could be tied to the selected column.")
+    reporting_header = None
+    for heading in chunk.rows[max(0, header_index - 5):header_index]:
+        populated = [cell.text for cell in heading if cell.text]
+        if col_index < len(heading) and _REPORTING_HEADER.fullmatch(heading[col_index].text):
+            reporting_header = heading[col_index].text
+            header_context.append(reporting_header)
+        elif len(populated) == 1 and _TABLE_QUALIFIER.fullmatch(populated[0]) and not _REPORTING_HEADER.fullmatch(populated[0]):
+            header_context.append(populated[0])
+        elif col_index < len(heading) and _TABLE_QUALIFIER.fullmatch(heading[col_index].text):
+            header_context.append(heading[col_index].text)
+    markers = _FOOTNOTE.findall(period_label) + _FOOTNOTE.findall(labels[0])
+    table_context = [
+        line for line in chunk.context.splitlines()
+        if not _FOOTNOTE.match(line.strip()) or any(line.lstrip().startswith(marker) for marker in markers)
+    ]
+    context = "\n".join(dict.fromkeys(part for part in (*table_context, *header_context, *labels[1:]) if part))
+    quote = " | ".join(c.text for c in row)
+    return cell.text, period, quote, FinancialSource(
+        chunk_id=chunk.chunk_id, sheet=chunk.sheet, cell=cell.address, bbox=cell.bbox,
+        row_label_bbox=label_cell_for_bbox.bbox if label_cell_for_bbox else None,
+        period_label_bbox=period_bbox,
+        row_label=labels[0], period_label=period_label, reporting_header=reporting_header, context=context,
+    )
+
+
+def _text_source(proposal: ProposedFigure, chunk: DocChunk) -> tuple[str, str, str, FinancialSource]:
+    lines = chunk.text.split("\n")
+    index = proposal.row - 1
+    if not 0 <= index < len(lines):
+        raise ValueError("The proposed source line is outside the supplied text.")
+    # Confirm a contiguous quote and examine the whole sentence for competing periods or values.
+    target = _compact(proposal.quote)
+    source_lines = " ".join(lines[index:index + 3])
+    sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z])", source_lines)
+    candidates = [sentence for sentence in sentences if target and target in _compact(sentence)]
+    if len(candidates) != 1:
+        raise ValueError("The proposed quote could not be uniquely anchored at that source line.")
+    sentence = candidates[0].strip()
+    if target not in _compact(lines[index]) and not _compact(sentence).startswith(_compact(lines[index])):
+        raise ValueError("The proposed quote starts on a different source line.")
+    periods = list(_PERIOD.finditer(sentence))
+    amounts = [
+        match for match in _NUMBER.finditer(sentence)
+        if all(match.end() <= period.start() or match.start() >= period.end() for period in periods)
+    ]
+    if len(periods) != 1 or len(amounts) != 1:
+        raise ValueError("The passage must unambiguously associate one amount with one period.")
+    label = re.search(rf"(?<!\w){re.escape(proposal.metric_name.strip())}(?!\w)", sentence, re.I)
+    if label is None or not proposal.metric_name.strip():
+        raise ValueError("The proposed metric is absent from the passage.")
+    amount = amounts[0]
+    period = periods[0]
+    start, end = sorted((label.span(), amount.span()))
+    between = sentence[start[1]:end[0]]
+    if start[1] <= period.start() < end[0]:
+        between = between.replace(period[0], "", 1)
+    if _CONNECTORS.sub("", between):
+        raise ValueError("The quote does not directly associate the proposed metric and amount.")
+    if period.end() <= start[0]:
+        period_gap = sentence[period.end():start[0]]
+    elif period.start() >= end[1]:
+        period_gap = sentence[end[1]:period.start()]
+    else:
+        period_gap = ""
+    if _CONNECTORS.sub("", period_gap):
+        raise ValueError("The quote does not directly associate the proposed period and amount.")
+    bbox = None
+    if chunk.line_boxes:
+        boxes = chunk.line_boxes[index:index + 3]
+        if sentence in lines[index]:
+            boxes = boxes[:1]
+        bbox = (
+            min(b[0] for b in boxes), min(b[1] for b in boxes),
+            max(b[2] for b in boxes), max(b[3] for b in boxes),
+        )
+    return amount[0].strip(), period[0], sentence, FinancialSource(
+        chunk_id=chunk.chunk_id, line=chunk.first_line + index, bbox=bbox,
+        row_label=label[0], period_label=period[0], context=sentence,
+    )
+
+
+def _compact(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _same_label(label: str, proposed: str) -> bool:
+    # Trailing footnote calls are metadata, not part of the financial label.
+    cleaned = re.sub(r"\s*(?:\(\d+\)|\[\d+\]|\*)+$", "", label)
+    return _compact(label) == _compact(proposed) or _compact(cleaned) == _compact(proposed)
+
+
+def _period_key(text: str) -> str:
+    match = _PERIOD.fullmatch(text.strip())
+    return canonical_period(match[0]) if match else ""
+
+
+def _canonical_value(value: str) -> str:
+    return re.sub(r"\s+", "", value).replace("−", "-").casefold()
+
+
+def _scale(value: str, context: str) -> int | None:
+    unit = _SUFFIX.search(value)
+    if unit:
+        return _SCALE_WORDS[unit[1].lower()]
+    if "%" in value:
+        return None
+    scales = {_SCALE_WORDS[unit.lower()[:-1]] for unit in _CONTEXT_SCALE.findall(context)}
+    if len(scales) > 1:
+        raise ValueError("The table contains conflicting unit scales.")
+    return next(iter(scales), None)
+
+
+def normalized_figure(evidence: FinancialEvidence) -> float | None:
+    value = str(evidence.value).replace("−", "-")
+    value = _CURRENCY_CODE.sub("", value)
+    suffix = _SUFFIX.search(value)
+    if suffix:
+        value = value[:suffix.start()] + (")" if value.rstrip().endswith(")") else "")
+    number = parse_numeric_value(value)
+    if number is None or not isfinite(number):
+        return None
+    return number * (evidence.scale or 1)

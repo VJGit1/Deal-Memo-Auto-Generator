@@ -35,6 +35,49 @@ export interface FinancialEvidence {
   source_quote: string;
   page_number: number;
   doc_name: string;
+  currency?: string | null;
+  scale?: number | null;
+  unit?: "percentage" | null;
+  basis?: string | null;
+  reporting_status?: "historical" | "estimated" | "forecast" | "projected" | null;
+  source?: {
+    chunk_id: string;
+    sheet: string | null;
+    cell: string | null;
+    line: number | null;
+    bbox: [number, number, number, number] | null;
+    row_label: string | null;
+    period_label: string;
+    reporting_header?: string | null;
+    context: string;
+  } | null;
+}
+
+export interface DocumentCoverage {
+  document: string;
+  unit: "page" | "sheet" | "document";
+  available: string[];
+  read: string[];
+  unreadable: string[];
+  skipped: string[];
+  warnings: string[];
+}
+
+export interface FinancialReviewItem {
+  document: string;
+  page: number;
+  sheet: string | null;
+  metric: string;
+  value: string;
+  reason: string;
+}
+
+export interface SourcePreview {
+  page_id: number;
+  highlights: Array<{
+    kind: "value" | "passage" | "row" | "period";
+    box: [number, number, number, number];
+  }>;
 }
 
 export interface MemoSection {
@@ -51,6 +94,8 @@ export interface MemoSection {
 export interface MemoOutput {
   output_type: string;
   company_name: string;
+  document_coverage?: DocumentCoverage[];
+  financial_review?: FinancialReviewItem[];
   sections: MemoSection[];
   flags: string[];
   evidence_appendix: Array<{
@@ -105,6 +150,7 @@ export interface PipelineResult {
   status: string;
   memo: MemoOutput;
   stats: PipelineStats;
+  source_previews?: Record<number, SourcePreview>;
   download_urls: {
     docx: string;
     json: string;

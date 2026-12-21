@@ -67,6 +67,39 @@ class VerificationSummary(BaseModel):
 
 
 # --- Financial evidence with full audit trail ---
+class DocumentCoverage(BaseModel):
+    document: str
+    unit: Literal["page", "sheet", "document"]
+    available: list[str] = Field(default_factory=list)
+    read: list[str] = Field(default_factory=list)
+    unreadable: list[str] = Field(default_factory=list)
+    skipped: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class FinancialSource(BaseModel):
+    chunk_id: str
+    sheet: str | None = None
+    cell: str | None = None
+    line: int | None = None
+    bbox: tuple[float, float, float, float] | None = None
+    row_label_bbox: tuple[float, float, float, float] | None = None
+    period_label_bbox: tuple[float, float, float, float] | None = None
+    row_label: str | None = None
+    period_label: str
+    reporting_header: str | None = None
+    context: str = ""
+
+
+class FinancialReviewItem(BaseModel):
+    document: str
+    page: int
+    sheet: str | None = None
+    metric: str = ""
+    value: str = ""
+    reason: str
+
+
 class FinancialEvidence(BaseModel):
     """Single financial metric with exact quote for audit trail. Evidence Gating: no unsourced claims."""
 
@@ -105,6 +138,12 @@ class FinancialEvidence(BaseModel):
             default="unknown",
         ),
     ]
+    source: FinancialSource | None = None
+    currency: str | None = None
+    scale: int | None = None
+    unit: Literal["percentage"] | None = None
+    basis: str | None = None
+    reporting_status: Literal["historical", "estimated", "forecast", "projected"] | None = None
 
 
 # --- Memo section: proposal format ---
@@ -169,6 +208,8 @@ class MemoOutput(BaseModel):
         Field(description="Always 'memo' for CRM integration.", default="memo"),
     ]
     company_name: Annotated[str, Field(description="Company name from documents.")]
+    document_coverage: list[DocumentCoverage] = Field(default_factory=list)
+    financial_review: list[FinancialReviewItem] = Field(default_factory=list)
     sections: Annotated[
         list[MemoSection],
         Field(description="Memo sections with content and citations."),

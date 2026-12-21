@@ -780,6 +780,112 @@ body {
   font-style: italic;
 }
 
+.review-heading, .coverage-summary {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem 1.25rem;
+  flex-wrap: wrap;
+}
+
+.review-heading h2 { max-width: 42ch; line-height: 1.2; }
+.review-pending { color: var(--muted); margin-top: 0.6rem; }
+.review-status {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 0.3rem 0.7rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.review-status.is-ready { background: rgba(34, 197, 94, 0.12); color: #86efac; }
+.review-status.is-attention { background: rgba(245, 158, 11, 0.12); color: #fcd34d; }
+.review-page .metrics {
+  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  gap: 0.5rem;
+  margin: 1rem 0;
+}
+.review-page .metric-card { padding: 0.65rem 0.8rem; text-align: left; }
+.review-page .metric-value { font-size: 1.2rem; color: var(--text); }
+.review-page .metric-label { font-size: 0.68rem; letter-spacing: 0.04em; }
+.review-page .tabs { flex-wrap: wrap; }
+.review-stack { display: grid; gap: 0.75rem; }
+
+.financial-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(16rem, 1fr);
+  align-items: start;
+  gap: 0.75rem;
+}
+
+.financial-table-wrap, .evidence-preview, .coverage-document, .review-disclosure {
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.financial-table-wrap { overflow-x: auto; }
+.evidence-table { margin: 0; font-family: inherit; min-width: 29rem; }
+.evidence-table th { background: rgba(148, 163, 184, 0.09); color: var(--muted); }
+.evidence-table :is(th, td) { padding: 0.6rem 0.75rem; vertical-align: middle; }
+.evidence-table .is-selected td { background: rgba(212, 175, 55, 0.1); }
+.evidence-amount { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.evidence-amount small { display: block; color: var(--muted); font-size: 0.7rem; }
+.evidence-amount small:empty { display: none; }
+.evidence-fields { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.35rem 0.85rem; margin-top: 0.75rem; font-size: 0.8rem; }
+.evidence-fields dt { color: var(--muted); }
+.evidence-fields dd { overflow-wrap: anywhere; }
+.evidence-source-button {
+  background: transparent;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 6px;
+  color: var(--text);
+  padding: 0.25rem 0.5rem;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.evidence-source-button[aria-pressed="true"], .evidence-source-button:hover { border-color: var(--gold); }
+.evidence-preview, .coverage-document, .review-disclosure { padding: 0.9rem 1rem; }
+.evidence-location, .evidence-metadata, .coverage-issues { color: var(--muted); font-size: 0.85rem; }
+.evidence-preview h3 { margin: 0.45rem 0 0.2rem; }
+.evidence-preview-value { font-variant-numeric: tabular-nums; font-weight: 650; }
+.evidence-preview-value span { color: var(--muted); font-weight: 400; margin-left: 0.35rem; }
+.evidence-metadata:not(:empty) { margin-top: 0.3rem; }
+.evidence-preview blockquote {
+  margin-top: 0.85rem;
+  padding: 0.7rem 0.8rem;
+  background: var(--bg);
+  border-left: 2px solid var(--gold);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  font-size: 0.9rem;
+}
+.evidence-preview details, .coverage-issues { margin-top: 0.65rem; }
+.pdf-source-viewer { margin: 0.6rem 0 0.85rem; }
+.pdf-source-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.45rem; }
+.pdf-source-toolbar > div { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.pdf-source-viewport { max-height: 31rem; overflow: auto; overscroll-behavior: contain; border-radius: 6px; background: var(--bg); }
+.pdf-source-page { position: relative; }
+.pdf-source-page img { display: block; width: 100%; height: auto; }
+.pdf-source-mark { position: absolute; pointer-events: none; outline: 1px solid #725518; background: rgba(255, 205, 61, 0.18); }
+.pdf-source-mark-value, .pdf-source-mark-passage { background: rgba(255, 205, 61, 0.34); outline-width: 2px; }
+.evidence-source-row { display: flex; flex-wrap: wrap; gap: 0.3rem; list-style: none; margin-top: 0.8rem; }
+.evidence-source-row li { font-size: 0.8rem; background: var(--bg); border-radius: 4px; padding: 0.3rem 0.45rem; }
+.evidence-preview details p, .coverage-issues p { margin-top: 0.45rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.coverage-summary strong { overflow-wrap: anywhere; }
+.coverage-summary { align-items: center; }
+.review-stack summary { cursor: pointer; }
+.review-disclosure > summary { font-weight: 600; color: #fcd34d; }
+.review-reason { margin-top: 0.65rem; border-top: 1px solid rgba(148, 163, 184, 0.18); padding-top: 0.65rem; }
+.review-reason summary span, .review-reason li span { color: var(--muted); }
+.review-reason ul { list-style: none; margin-top: 0.45rem; }
+.review-reason li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.3rem 1rem; padding: 0.4rem 0; font-size: 0.85rem; }
+
+@media (max-width: 900px) {
+  .financial-workspace { grid-template-columns: minmax(0, 1fr); }
+}
+
 @media (max-width: 768px) {
   .metrics { grid-template-columns: repeat(2, 1fr); }
   .split { grid-template-columns: 1fr; }
