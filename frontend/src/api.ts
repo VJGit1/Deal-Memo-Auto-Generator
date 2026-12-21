@@ -7,6 +7,11 @@ import type {
   MemoSection,
 } from "./types";
 
+export type SectionReviewResult = ReviewPayload & {
+  section: MemoSection;
+  supported_claim_rate: number;
+};
+
 async function readError(res: Response): Promise<string> {
   const err = await res.json().catch(() => ({ detail: res.statusText }));
   const detail = err.detail;
@@ -81,7 +86,7 @@ export async function patchSection(
   jobId: string,
   title: string,
   body: SectionPatchBody
-): Promise<{ section: MemoSection } & ReviewPayload> {
+): Promise<SectionReviewResult> {
   const res = await fetch(
     `/api/pipeline/${jobId}/sections/${encodeURIComponent(title)}`,
     {
@@ -97,7 +102,7 @@ export async function patchSection(
 export async function reverifySection(
   jobId: string,
   title: string
-): Promise<{ section: MemoSection } & ReviewPayload> {
+): Promise<SectionReviewResult> {
   const res = await fetch(
     `/api/pipeline/${jobId}/sections/${encodeURIComponent(title)}/reverify`,
     { method: "POST" }

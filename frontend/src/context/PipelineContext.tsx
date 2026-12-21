@@ -14,6 +14,7 @@ import {
   reverifySection,
   startPipeline,
   subscribeToEvents,
+  type SectionReviewResult,
 } from "../api";
 import type {
   Claim,
@@ -33,6 +34,20 @@ function mergeReview(result: PipelineResult, review: ReviewPayload): PipelineRes
     export_version: review.export_version,
     confidence_threshold: review.confidence_threshold,
   };
+}
+
+function mergeSectionReview(result: PipelineResult, review: SectionReviewResult): PipelineResult {
+  const sections = result.memo.sections.map((section) =>
+    section.title === review.section.title ? review.section : section
+  );
+  return mergeReview(
+    {
+      ...result,
+      memo: { ...result.memo, sections },
+      stats: { ...result.stats, supported_claim_rate: review.supported_claim_rate },
+    },
+    review
+  );
 }
 
 interface PipelineContextValue {
@@ -135,15 +150,7 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
       setError(null);
       try {
         const res = await patchSection(jobId, title, { content, claims });
-        const sections = result.memo.sections.map((s) =>
-          s.title === title ? res.section : s
-        );
-        setResult(
-          mergeReview(
-            { ...result, memo: { ...result.memo, sections } },
-            res
-          )
-        );
+        setResult(mergeSectionReview(result, res));
       } catch (e) {
         setError(e instanceof Error ? e.message : "Save failed");
         throw e;
@@ -161,30 +168,7 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
       setError(null);
       try {
         const res = await reverifySection(jobId, title);
-        const sections = result.memo.sections.map((s) =>
-          s.title === title ? res.section : s
-        );
-        const supported = sections.reduce((n, s) => {
-          const vs = s.verification_summary;
-          return n + (vs?.supported ?? s.claims?.filter((c) => c.status === "supported").length ?? 0);
-        }, 0);
-        const total = sections.reduce((n, s) => {
-          const vs = s.verification_summary;
-          return n + (vs?.total_claims ?? s.claims?.length ?? 0);
-        }, 0);
-        setResult(
-          mergeReview(
-            {
-              ...result,
-              memo: { ...result.memo, sections },
-              stats: {
-                ...result.stats,
-                supported_claim_rate: supported / Math.max(total, 1),
-              },
-            },
-            res
-          )
-        );
+        setResult(mergeSectionReview(result, res));
       } catch (e) {
         setError(e instanceof Error ? e.message : "Re-verify failed");
         throw e;

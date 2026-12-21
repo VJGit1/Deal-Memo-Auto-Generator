@@ -34,6 +34,7 @@ configure_logging()
 logger = structlog.get_logger(__name__)
 
 JobStatus = Literal["pending", "running", "complete", "error"]
+JOB_TEMPLATE_FILENAME = "memo_template.docx"
 
 
 class ErrorCode(str, Enum):
@@ -356,11 +357,14 @@ def execute_pipeline(job_id: str) -> dict[str, Any]:
         if not gemini_key_present():
             raise RuntimeError("GEMINI_API_KEY not set in .env")
 
-        template = (
-            job.template_path
-            if job.template_path and job.template_path.exists()
-            else DEFAULT_TEMPLATE
-        )
+        template = DEFAULT_TEMPLATE
+        if job.template_path:
+            retained_template = job.output_dir / JOB_TEMPLATE_FILENAME
+            if job.template_path.is_file() and job.template_path != retained_template:
+                retained_template.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(job.template_path, retained_template)
+            if retained_template.is_file():
+                template = retained_template
         result = run_pipeline(
             raw_dir=job.raw_dir,
             template_path=template,

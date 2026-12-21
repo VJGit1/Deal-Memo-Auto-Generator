@@ -26,7 +26,7 @@ from dmag.grounding import GroundingService
 from dmag.pipeline import _aggregate_supported_claim_rate
 from dmag.schema import MemoOutput, MemoSection
 
-from api.jobs import JobRecord, get_job, save_result
+from api.jobs import JOB_TEMPLATE_FILENAME, JobRecord, get_job, save_result
 
 router = APIRouter(prefix="/api/pipeline", tags=["review"])
 
@@ -40,7 +40,6 @@ class ClaimEdit(BaseModel):
     id: str
     text: str
     citation_ids: list[str] = Field(default_factory=list)
-    status: str = "insufficient"
 
 
 class SectionPatch(BaseModel):
@@ -207,24 +206,30 @@ def review_payload(job: JobRecord, state: dict[str, Any] | None = None) -> dict[
     }
 
 
-def _persist_memo(job: JobRecord, memo: MemoOutput, *, supported_claim_rate: float | None = None) -> None:
-    """Keep Redis memo and on-disk metadata JSON in sync."""
+def _persist_memo(job: JobRecord, memo: MemoOutput) -> float:
+    """Update the editable draft and its claim rate."""
     exporter = Exporter(
         template_path=_template_for(job),
         output_dir=job.output_dir,
         confidence_threshold=CONFIDENCE_THRESHOLD,
     )
     memo.evidence_appendix = exporter.build_appendix(list(memo.sections))
-    set_memo(job, memo, supported_claim_rate=supported_claim_rate)
+    supported_claim_rate = _aggregate_supported_claim_rate(memo.sections)
 
-    meta_path = Path(job.result["output_json"])  # type: ignore[index]
+    meta_path = exporter.output_json
     meta_path.parent.mkdir(parents=True, exist_ok=True)
     meta_path.write_text(json.dumps(memo.model_dump(), indent=2, default=str), encoding="utf-8")
+    set_memo(job, memo, supported_claim_rate=supported_claim_rate)
+    return supported_claim_rate
 
 
 def _template_for(job: JobRecord) -> Path:
-    if job.template_path and Path(job.template_path).exists():
-        return Path(job.template_path)
+    if job.template_path:
+        retained_template = job.output_dir / JOB_TEMPLATE_FILENAME
+        if retained_template.is_file():
+            return retained_template
+        if job.template_path.is_file():
+            return job.template_path
     return TEMPLATE_PATH
 
 
@@ -256,26 +261,40 @@ async def patch_section(job_id: str, title: str, body: SectionPatch) -> dict[str
         raise HTTPException(status_code=400, detail="Provide content and/or claims to update")
 
     data = sec.model_dump()
+    content_changed = body.content is not None and body.content != sec.content
+    claim_inputs = [claim.model_dump(exclude={"status"}) for claim in sec.claims]
+    submitted_claims = (
+        [claim.model_dump() for claim in body.claims] if body.claims is not None else claim_inputs
+    )
+    state = load_review_state(job)
+    if not content_changed and submitted_claims == claim_inputs:
+        return {
+            "section": sec.model_dump(),
+            "supported_claim_rate": _aggregate_supported_claim_rate(memo.sections),
+            **review_payload(job, state),
+        }
+
     if body.content is not None:
         data["content"] = body.content
-    if body.claims is not None:
-        data["claims"] = [c.model_dump() for c in body.claims]
+    data["claims"] = submitted_claims
+    data["verification_summary"] = None
+    data["confidence_score"] = 0.0
 
     updated = MemoSection.model_validate(data)
     sections = list(memo.sections)
     sections[idx] = updated
     memo.sections = sections
 
-    state = load_review_state(job)
     st = state["sections"].setdefault(updated.title, _default_section_state())
-    st["approved"] = False
-    st["override_reason"] = None
-    st["approved_at"] = None
+    st.update(_default_section_state())
+    if content_changed:
+        st["needs_claim_extraction"] = True
     save_review_state(job, state)
-    _persist_memo(job, memo)
+    rate = _persist_memo(job, memo)
 
     return {
         "section": updated.model_dump(),
+        "supported_claim_rate": rate,
         **review_payload(job, state),
     }
 
@@ -289,7 +308,9 @@ async def reverify_section(job_id: str, title: str) -> dict[str, Any]:
     client = _gemini_client()
     grounding = GroundingService(client)
 
-    existing = sec.claims if sec.claims else None
+    state = load_review_state(job)
+    st = state["sections"].setdefault(sec.title, _default_section_state())
+    existing = None if st.get("needs_claim_extraction") else sec.claims
     claims = grounding.extract_claims(sec.content, sec.evidence_chunks, existing=existing)
     claims = grounding.verify_claims(claims, sec.evidence_chunks)
     summary = grounding.build_summary(claims)
@@ -306,18 +327,14 @@ async def reverify_section(job_id: str, title: str) -> dict[str, Any]:
     sections = list(memo.sections)
     sections[idx] = updated
     memo.sections = sections
-    rate = _aggregate_supported_claim_rate(sections)
-
-    state = load_review_state(job)
-    st = state["sections"].setdefault(updated.title, _default_section_state())
-    st["approved"] = False
-    st["override_reason"] = None
-    st["approved_at"] = None
+    rate = _persist_memo(job, memo)
+    st.update(_default_section_state())
+    st.pop("needs_claim_extraction", None)
     save_review_state(job, state)
-    _persist_memo(job, memo, supported_claim_rate=rate)
 
     return {
         "section": updated.model_dump(),
+        "supported_claim_rate": rate,
         **review_payload(job, state),
     }
 
@@ -383,11 +400,6 @@ async def export_versioned(job_id: str) -> dict[str, Any]:
     )
     save_review_state(job, state)
 
-    assert job.result is not None
-    job.result["output_docx"] = str(paths["docx"])
-    job.result["output_json"] = str(paths["json"])
-    save_result(job.job_id, job.result)
-
     return {
         "export_version": next_version,
         "docx": paths["docx"].name,
@@ -408,13 +420,11 @@ def resolve_download_path(job: JobRecord, kind: str, version: int | None = None)
     out = Path(job.output_dir)
     ver = version if version is not None else int(state.get("export_version", 0) or 0)
 
-    if ver > 0:
-        if kind == "docx":
-            path = out / f"final_memo_v{ver}.docx"
-        else:
-            path = out / f"final_memo_v{ver}_metadata.json"
-        if path.exists():
-            return path
+    if version is not None or ver > 0:
+        if ver < 1 or ver > int(state["export_version"]):
+            raise HTTPException(status_code=404, detail="Export version not found")
+        suffix = ".docx" if kind == "docx" else "_metadata.json"
+        return out / f"final_memo_v{ver}{suffix}"
 
     assert job.result is not None
     if kind == "docx":
