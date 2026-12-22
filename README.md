@@ -38,27 +38,6 @@ DMAG automates the labor-intensive due diligence synthesis process for Private E
 ```
 
 *The 3-stage operator journey: Multi-format dropzone → Human-in-the-loop review with claim chips and numeric tolerance flags → Confidence-gated versioned Word `.docx` export.*
-
----
-
-## Verification & Committed Benchmark
-
-**59 unit/integration tests + 100% gold-deal eval cassette passes gate every push at zero API cost.** Model-backed paths fall back to deterministic cassette fixtures in CI; live Gemini-judged evaluations are explicit local opt-ins.
-
-Independent evaluation against the committed gold-deal diligence baseline (`backend/evals/fixtures/gold_deal/`):
-
-| Evaluation Metric | Target / Bar | Achieved | Status | Evaluation Mechanism |
-| :--- | :---: | :---: | :---: | :--- |
-| **Claim Support Rate** | $\ge 70.0\%$ | **75.0%** | **PASS** | LLM-as-judge closed-book verification against cited chunks |
-| **Unsupported Claim Rate** | $\le 10.0\%$ | **0.0%** | **PASS** | Residual unsupported / contradicted assertion ceiling |
-| **Reconcile Flag Precision** | $\ge 90.0\%$ | **100.0%** | **PASS** | Zero false-positive financial discrepancy alerts |
-| **Reconcile Flag Recall** | $\ge 90.0\%$ | **100.0%** | **PASS** | True positive detection of cross-document variances |
-| **Reconcile Flag F1-Score** | $\ge 90.0\%$ | **100.0%** | **PASS** | Harmonic mean of discrepancy detection accuracy |
-| **Variance Detection** | Exact delta | **8.51%** | **PASS** | Flagged $52.9M (CIM) vs $48.4M (Tax Return) for FY24 |
-| **Offline Eval Latency** | $< 100\text{ ms}$ | **1.6 ms** | **PASS** | Deterministic mock cassette run without token consumption |
-
-See [`backend/evals/run_eval.py`](backend/evals/run_eval.py) and [`backend/evals/metrics.py`](backend/evals/metrics.py) for the metrics runner.
-
 ---
 
 ## AI Engineering Architecture
@@ -120,34 +99,6 @@ flowchart TD
     GateCheck -->|Blocked| WebUI
     GateCheck -->|Unlocked| DocxGen & AuditTrail --> Output
 ```
-
----
-
-## Core AI Engineering Patterns
-
-### 1. Closed-Book Atomic Claim Verification & Self-Correction ([`backend/dmag/grounding.py`](backend/dmag/grounding.py), [`backend/dmag/agent_loop.py`](backend/dmag/agent_loop.py))
-- **Atomic Assertion Extraction**: Every generated memo section is parsed into discrete, single-fact propositions with assigned citation identifiers (`citation_ids`).
-- **Closed-Book LLM-as-Judge**: The verifier judges assertions *strictly* against the verbatim text of cited chunks, disallowing external knowledge or ungrounded extrapolation. Each claim is classified into `supported`, `unsupported`, `contradicted`, or `insufficient`.
-- **Autonomous Multi-Turn Repair Loop**: If claims are flagged as unsupported or if key diligence requirements are missed, the agent generates targeted follow-up queries, re-queries the hybrid index, and repairs the narrative (bounded to $\le 2$ repair rounds).
-- **Calibrated Confidence Scoring**: Section confidence is computed deterministically as $\text{supported\_claims} / \max(\text{total\_claims}, 1)$. Any detected contradiction or unsupported claim severely caps the section confidence score below the delivery threshold.
-
-### 2. Cross-Document Numeric Tolerance & Normalization ([`backend/dmag/financial.py`](backend/dmag/financial.py), [`backend/dmag/reconcile.py`](backend/dmag/reconcile.py), [`backend/src/normalize.py`](backend/src/normalize.py))
-- **Financial Metric Normalization**: Normalizes disparate formats across workbooks and PDFs (`$52.9M` $\leftrightarrow$ `52,900,000`, `FY24` $\leftrightarrow$ `FY2024`, parenthesis negatives `(1.2M)` $\leftrightarrow$ `-1,200,000`).
-- **Canonical Key Grouping**: Metrics are indexed by `(canonical_metric, normalized_period)` (e.g. `("revenue", "FY2024")`).
-- **Relative Tolerance Engine**: Values across source documents (e.g. CIM vs Audited Tax Return) are evaluated with a configurable relative tolerance (default 1.0%). Real discrepancies trigger explicit divergence flags with normalized comparisons and delta percentages, while rounding artifacts are silenced.
-
-### 3. Hybrid Dense + Sparse Retrieval with Reciprocal Rank Fusion ([`backend/dmag/chunker.py`](backend/dmag/chunker.py))
-- **Structure-Preserving Chunking**: Preserves tabular row integrity during extraction from Excel sheets and financial PDF tables, preventing fragmented financial data.
-- **Score Fusion (RRF)**: Combines dense semantic vector search (ChromaDB + Gemini Embeddings) with sparse inverted index lexical search (`rank_bm25`). Dense search captures high-level context, while BM25 guarantees precision for exact accounting jargon, entity names, and fiscal tickers.
-- **Fail-Loud Contract**: The embedding client raises explicit errors upon API exhaustion or network failure; zero-vector fallbacks (`[0.0] * 768`) are rejected to prevent corrupted index states.
-
-### 4. Gated Human-in-the-Loop (HITL) Review Protocol ([`backend/api/review.py`](backend/api/review.py), [`frontend/src/pages/ReviewPage.tsx`](frontend/src/pages/ReviewPage.tsx))
-- **Enforced Verification Gate**: Memo exports are hard-locked if any section falls below the $0.70$ confidence bar. Analysts must either edit the narrative, trigger an isolated re-verification, or provide an explicit audit-logged override reason.
-- **Audit Logging & Versioning**: Every export operation increments the package revision (`final_memo_v1.docx`, `final_memo_v2.docx`) and persists reviewer decisions in an accompanying JSON audit manifest.
-
-### 5. Resilient Cross-Platform Job Queue & Streaming ([`backend/api/jobs.py`](backend/api/jobs.py), [`backend/api/worker.py`](backend/api/worker.py), [`backend/dmag/gemini_client.py`](backend/dmag/gemini_client.py))
-- **Dual Worker Architecture**: Supports standard RQ worker on Linux/macOS and `rq.SimpleWorker` on Windows to eliminate platform-dependent `fork()` limitations.
-- **Event Streaming & Resilience**: Server-Sent Events (SSE) stream real-time progress to the UI. Upstream Gemini calls incorporate exponential backoff jitter and an automatic RFC 8484 DNS-over-HTTPS fallback for restrictive enterprise firewalls.
 
 ---
 
