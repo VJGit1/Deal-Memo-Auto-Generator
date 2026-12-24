@@ -21,7 +21,7 @@ todos:
     content: Edit/reverify/approve APIs + Review/Export UI gate + versioned exports
     status: completed
   - id: phase7-docs
-    content: README rewrite, INTERVIEW.md, mark/remove web_enrichment stub
+    content: README rewrite, mark/remove web_enrichment stub
     status: completed
 isProject: false
 ---
@@ -218,8 +218,7 @@ backend/evals/
 ## Phase 7 — Docs + interview narrative
 
 - Rewrite [README.md](README.md): architecture diagram, eval how-to, honest limits (no investment judgment; web enrichment still out of scope unless stub removed)
-- Delete or clearly mark [`backend/src/web_enrichment.py`](backend/src/web_enrichment.py) as non-shipped
-- Short `docs/INTERVIEW.md`: problem → failure modes of v1 → what you built → metrics
+- Delete or clearly mark [`backend/dmag/web_enrichment.py`](backend/dmag/web_enrichment.py) as non-shipped
 
 ---
 
@@ -240,4 +239,4 @@ backend/evals/
 4. Numeric reconciler  
 5. RQ/Redis + packaging + logging  
 6. HITL edit/approve/reverify + versioned export  
-7. README / interview doc polish  
+7. README / docs polish  

@@ -1,8 +1,10 @@
-# DMAG Demo Guide — Why v2 Beats “Naive RAG”
+# DMAG Demo Guide
 
-This guide is for walking through a live or recorded demo of **DMAG (Deal Memo Auto Generator)**. It explains the product problem, what broke in v1, how the current architecture fixes those failure modes, and several end-to-end use cases you can show.
+This guide is for a live or recorded walkthrough of **DMAG (Deal Memo Auto Generator)**. It explains the problem, the failure modes this design is meant to address, how the current pipeline works, and several scenarios to show.
 
-**One-liner:** DMAG turns a messy due diligence packet into a **cited, reviewable** investment memo draft. It drafts and grounds facts from your documents; it does **not** give buy/sell judgment or risk ratings.
+**One-liner:** DMAG turns a due diligence packet into a cited, reviewable investment memo draft. It drafts and checks facts against the uploaded documents. It does **not** give buy/sell judgment or risk ratings.
+
+Before presenting, read the README sections **Status** and **Limits**. They list what has and has not been verified.
 
 ---
 
@@ -10,306 +12,292 @@ This guide is for walking through a live or recorded demo of **DMAG (Deal Memo A
 
 | Audience | What they care about |
 |----------|----------------------|
-| **PE Associates / Analysts** | Hours back on memo drafting; every number auditable; export only after review |
-| **Engineering / interviewers** | Grounding loop, hybrid retrieval, reconcile, jobs, HITL gates, evals |
-| **Ops / demo hosts** | Reproducible local run path; honest limits; what not to promise |
+| **Analysts / associates** | Less time on memo drafting; claims traceable to source; export only after review |
+| **Engineering reviewers** | Agent loop, hybrid retrieval, reconciliation, job queue, review gate, tests |
+| **Demo hosts** | A repeatable local setup; clear limits; what not to promise |
 
 ---
 
-## The problem in one minute
+## The problem
 
-Associates still spend hours turning CIM PDFs, financial CSVs, tax returns, and meeting notes into a structured memo with citations. The draft must be:
+Analysts spend hours turning CIM PDFs, financial spreadsheets, tax returns, and meeting notes into a structured memo with citations. A usable draft has to be:
 
-1. **Auditable** — every material claim maps to a quote or cell in the packet  
-2. **Safe** — no invented facts, no silent numeric contradictions  
-3. **Accelerating** — automates drafting; humans keep investment judgment  
+1. **Auditable.** Each material claim maps to a quote or cell in the packet.
+2. **Safe.** No invented facts, and no numeric contradictions that go unflagged.
+3. **Accelerating.** It automates drafting. People keep the investment judgment.
 
-A fluent paragraph generator is not enough. Fluency without evidence is a liability in diligence.
-
----
-
-## v1 vs current system (why this version wins)
-
-v1 was essentially *“chunk → retrieve → ask the model to write sections.”* It looked impressive until you checked sources and numbers.
-
-| Failure mode (v1) | What went wrong | What we ship now | Demo moment |
-|-------------------|-----------------|------------------|-------------|
-| **Ungrounded prose** | Fluent sentences with no claim→quote trail; “confidence” was a retrieval score | Claim extract → LLM-as-judge vs cited quotes; confidence = supported / total (capped on unsupported/contradicted) | Open a section, show claim appendix + confidence |
-| **Brittle retrieval** | Fixed char chunks + dense-only; jargon miss; embed failures could fail soft | Semantic chunking + Chroma + BM25 fusion (RRF-style); fail loud on embed errors | Show hybrid hits for a ticker-style metric name |
-| **False reconcile flags** | `$52.9M` vs `52900000`, `FY24` vs `FY2024` looked like conflicts | Normalize currency, multipliers, periods; relative-tolerance compare | Flip a unit/period and show flag disappear / appear correctly |
-| **Toy job runner** | In-memory threads; weak health/errors | Redis + RQ; SSE progress; typed error codes; `/api/health` | Kill Redis briefly → typed failure in UI/logs |
-| **HITL as a banner** | UI said “review” but export still worked | Edit → re-verify → approve/override with reason; downloads blocked until low-confidence sections clear; versioned `final_memo_v{n}.*` | Try export before approve → blocked; after approve → versioned files |
-
-**Talking point:** *We didn’t optimize for prettier prose—we measured whether claims are supported, whether numeric flags are real, and whether a human can block a bad export.*
+Fluent prose without evidence is a liability in diligence.
 
 ---
 
-## Architecture walkthrough (keep this short in demo)
+## Why this design, compared with a basic RAG draft
+
+A basic approach is: chunk → retrieve → ask the model to write each section. It reads well, but the sources and numbers are hard to check.
+
+| Failure mode | What goes wrong | What DMAG does | Demo moment |
+|--------------|-----------------|----------------|-------------|
+| **Ungrounded prose** | Sentences with no claim-to-quote trail. A retrieval score is shown as "confidence." | Extracts claims, judges each one against only its cited chunks, and computes confidence as supported claims / total claims. Sections with unsupported, contradicted or insufficient claims are capped below 0.70. | Open a section; show its claims, statuses and confidence |
+| **Brittle retrieval** | Dense-only search misses exact terms and account names. | Chroma dense search and BM25, fused with Reciprocal Rank Fusion. | Compare an exact-term query with a paraphrase query |
+| **False numeric flags** | `$52.9M` vs `52900000` or `FY24` vs `FY2024` look like conflicts. | Normalizes metrics, periods and numbers, then compares with a 1% relative tolerance. | Show a formatting difference that is not flagged, next to a real difference that is |
+| **Unverified figures** | A number appears in the memo without a source. | Each financial figure must match its metric, period and amount in the source text or table cell. Chart figures stay unresolved until a reviewer confirms them. | Open a financial figure and jump to its source page |
+| **Export without review** | A "needs review" banner, and export still works. | Export is blocked while statements lack evidence, financial items are unacknowledged, or low-confidence sections are not approved or overridden. | Try export before approval; then approve and export |
+| **Fragile job handling** | Work runs in a plain thread with little status. | Redis + RQ queue, Server-Sent Events progress, error codes, and a `/api/health` check. | Show the health endpoint; stop Redis and show the error |
+
+**Talking point:** *We did not optimize for prettier prose. We check whether claims are supported, whether numeric flags are real, and whether a person can block a bad export.*
+
+---
+
+## Architecture walkthrough
 
 ```mermaid
 flowchart TD
-  ingest[Ingest DD docs] --> chunk[Semantic chunk + hybrid index]
-  chunk --> template[Template map]
-  template --> agent[Grounded agent loop]
-  agent --> claims[Claim extract + verify]
-  claims -->|gaps ≤2 rounds| agent
-  claims --> finance[Financial extract]
-  finance --> reconcile[Numeric reconcile]
-  reconcile --> hitl[HITL review API]
-  hitl --> export[Versioned export]
+  ingest[1. Ingest & parse] --> chunk[2. Chunk + Chroma dense + BM25]
+  chunk --> template[3. Template mapping]
+  template --> agent[4. Agent loop per section]
+  agent --> claims[retrieve → draft → verify claims]
+  claims -->|unsupported claims, up to 2 repair rounds| agent
+  claims --> finance[5. Financial extraction + source checks]
+  finance --> reconcile[6. Cross-document reconcile]
+  reconcile --> review[Review API and console]
+  review --> export[Export gate → versioned final_memo_v n]
 ```
 
-| Layer | Demo-friendly explanation |
-|-------|---------------------------|
-| **Grounded synthesis** | Per-section: generate → extract claims → judge vs quotes → re-retrieve on gaps (max 2 rounds) |
-| **Hybrid retrieval** | Dense + BM25 over the same corpus; miss rates drop on financial jargon |
-| **Numeric reconcile** | Canonical (metric, period) after normalization; relative tolerance |
-| **Jobs** | Enqueued work, SSE progress, typed failures—not a fire-and-forget thread |
-| **HITL** | Real gate: edit / re-verify / approve; versioned export packages |
+| Layer | How to explain it |
+|-------|-------------------|
+| **Grounded synthesis** | Per section: draft → judge each claim against its cited chunks → re-retrieve for unsupported claims (at most 2 repair rounds) |
+| **Hybrid retrieval** | Dense and BM25 search over the same chunks, fused with RRF. If Gemini embeddings fail, the run falls back to deterministic local vectors and logs a warning. Retrieval is weaker in that case. |
+| **Financial checks** | Local extraction first. Unresolved excerpts can go to Gemini in `hybrid` mode, within a per-job limit. Every figure is checked against its source text or cell. |
+| **Reconcile** | Compares comparable figures after normalization, with a 1% relative tolerance |
+| **Jobs** | Redis + RQ queue; progress over SSE; error codes; `/api/health` |
+| **Review and export** | Edit, re-verify, approve or override, acknowledge financial items, then a versioned export |
 
-Package layout: installable `dmag` (`backend/dmag/`), FastAPI (`backend/api/`), React HITL UI (`frontend/`).
+Package layout: installable `dmag` (`backend/dmag/`), FastAPI (`backend/api/`), React console (`frontend/`).
 
 ---
 
 ## Demo setup (local)
 
-Prerequisites: Python ≥3.11, Node, Docker (Redis), `GEMINI_API_KEY` in a `.env` at the **repo root**.
+Prerequisites: Python 3.11 or newer, Node.js 18 or newer, Docker Desktop (for Redis), and a Gemini API key.
+
+**Recommended:**
 
 ```bash
-# 1) Redis
-docker compose up -d
+python scripts/setup.py     # creates ./venv, installs dependencies, creates .env
+# edit .env and set GEMINI_API_KEY
+python scripts/start.py     # starts Redis, worker, API and Vite; Ctrl+C stops them
+```
 
-# 2) Backend
+Open the URL Vite prints (normally http://localhost:5173). Check health with `GET http://localhost:8000/api/health`.
+
+**Manual, if the scripts do not fit your setup:**
+
+```bash
+docker compose up -d                           # Redis
 cd backend
-python -m venv .venv && source .venv/bin/activate
+python -m venv ../venv                         # activate it first
 pip install -e ".[dev]"
-
-# 3) Worker (separate terminal)
-cd backend && source .venv/bin/activate
-rq worker dmag --url redis://localhost:6379/0
-
-# 4) API
-cd backend && source .venv/bin/activate
-uvicorn api.main:app --reload --port 8000
-
-# 5) Frontend
-cd frontend && npm install && npm run dev
+python -m api.worker                           # worker, separate terminal
+uvicorn api.main:app --reload --port 8000      # API, separate terminal
+cd ../frontend && npm install && npm run dev   # frontend, separate terminal
 ```
 
-Open http://localhost:5173. Health: `GET http://localhost:8000/api/health`.
-
-**Offline proof (no live Gemini / no Redis):**
+**Offline checks (no Gemini calls, no Redis needed):**
 
 ```bash
-cd backend && source .venv/bin/activate
-python -m pytest tests/ -q
-python -m evals.run_eval
+cd backend
+python -m pytest tests -q
+python -m evals.run_eval                       # replays recorded responses from evals/fixtures/gold_deal/
 ```
 
-Optional live eval: `RUN_LIVE_EVAL=1 python -m evals.run_eval`.
+Do **not** set `RUN_LIVE_EVAL=1` unless you intend to make live Gemini calls. The live run is opt-in and may incur cost.
 
-Fixtures: `backend/evals/fixtures/gold_deal/` (CIM, financials, tax return, meeting notes, `expected.json`, optional Gemini cassette).
+The gold-deal fixture (`backend/evals/fixtures/gold_deal/`) contains a CIM, a financials CSV, a tax return, meeting notes, expected values, and recorded model responses. Use it for a repeatable walkthrough. Use a custom packet when you want to show live model behavior.
 
 ---
 
 ## Suggested 12-minute demo script
 
-| Minute | Scene | Say / show |
-|--------|-------|------------|
-| 0–1 | Problem | Diligence packet ≠ memo; associates need citations, not vibes |
-| 1–3 | v1 postmortem | Ungrounded text, false flags, ungatable export |
-| 3–6 | Happy path | Upload packet → progress SSE → review UI with confidence |
-| 6–8 | Grounding | Pick a section; claim → quote; note brackets / low confidence |
-| 8–10 | Numbers + HITL | Reconcile flag; edit → re-verify → approve → versioned export |
-| 10–12 | Proof + limits | Eval metrics; closed-book; no buy/sell judgment |
+| Minute | Scene | Say or show |
+|--------|-------|-------------|
+| 0–1 | Problem | A diligence packet is not a memo. Reviewers need citations, not confident wording. |
+| 1–3 | Why the design | Ungrounded prose, false flags, export without review |
+| 3–6 | Happy path | Upload the packet; watch SSE progress; open Review |
+| 6–8 | Grounding | Pick a section; show a claim and its quote; point out brackets and low confidence |
+| 8–10 | Numbers and review | One reconcile flag; edit a claim; re-verify; approve; export |
+| 10–12 | Tests and limits | Show the offline test and replay results; state the limits |
 
 ---
 
-## Use cases (demo scenarios)
+## Use cases
 
-Use these as distinct scenes. Prefer the **gold_deal** fixture when you need a deterministic story; use a custom packet when you want live Gemini.
+Each use case is a separate scene. Use the gold-deal fixture when you want a repeatable story. Use a custom packet when you want to show live model output.
 
-### Use case 1 — First-pass CIM → structured draft (happy path)
+### Use case 1: First-pass CIM to structured draft
 
-**Persona:** Associate receiving a new package on Monday morning.
+**Persona:** Analyst who has just received a new package.
 
-**Inputs:** CIM (PDF/txt), management presentation notes, optional memo template.
+**Inputs:** A CIM (PDF or text), management notes, and the built-in memo template.
 
 **Flow:**
 
-1. Upload docs in the UI (or drop into `backend/data/raw/` for CLI `python -m dmag.app`).
-2. Watch job progress over SSE (not a silent spinner).
-3. Land on Review with section drafts, confidence, and source trail.
+1. Upload the files in the Deal Room, or place them in `backend/data/raw/` and run `python -m dmag.app` for the command-line path.
+2. Watch the job progress over SSE.
+3. Open Review to see section drafts, confidence, and sources.
 
-**Why better than v1:** Sections are not just “retrieved + paraphrased”—claims are extracted and judged against cited quotes. Low support rate lowers confidence instead of a vague retrieval score.
-
-**Show:** One high-confidence section (e.g. business overview) next to one thinner section (sparse notes) to prove confidence is evidence-driven.
+**Show:** One section with well-supported claims next to a thinner section with sparse notes. Confidence should follow the evidence.
 
 ---
 
-### Use case 2 — Financials that conflict across sources
+### Use case 2: Financials that conflict across sources
 
-**Persona:** Analyst reconciling CIM revenue table vs tax return vs spreadsheet.
+**Persona:** Analyst reconciling a CIM revenue table, a tax return, and a spreadsheet.
 
-**Inputs:** `financials.csv` + Tax Return + CIM revenue language (as in `gold_deal`).
+**Inputs:** `financials.csv`, the tax return, and the CIM revenue text from `gold_deal`.
 
 **Flow:**
 
-1. Run pipeline through financial extract + numeric reconcile.
-2. Surface flags where metrics disagree after **normalization** (units, `$`/`B`/`M`, period labels).
-3. Analyst inspects flag → decides edit or override with reason.
+1. Run the job through financial extraction and reconciliation.
+2. Check flags. Values are compared after normalization (units, currency suffixes, period labels).
+3. Open a flag. Decide whether to correct the figure, with a reason, or acknowledge it.
 
-**Why better than v1:** v1 waved false positives on format differences (`"52.9M"` vs `52900000`, `FY24` vs `FY2024`). v2 normalizes first, then compares with relative tolerance on canonical (metric, period).
-
-**Show:** A real discrepancy vs a “looks different but same number” non-flag—both in one packet if possible.
+**Show:** A real discrepancy next to a difference that is only formatting. The formatting difference should not be flagged.
 
 ---
 
-### Use case 3 — Sparse packet / missing evidence (agent loop)
+### Use case 3: Sparse packet and missing evidence
 
-**Persona:** Associate with an incomplete preliminary drop (CIM only, no bank book).
+**Persona:** Analyst with an incomplete first drop, such as a CIM without operating data.
 
 **Flow:**
 
-1. Generate a section that needs ops metrics not in the packet.
-2. Agent loop: verify claims → gaps → re-retrieve (≤2 rounds).
-3. Residual unsupported text is bracketed / confidence capped—not quietly asserted.
+1. Generate a section that needs operating metrics the packet does not contain.
+2. The agent loop checks claims. Unsupported claims trigger re-retrieval, at most 2 times.
+3. Unsupported text stays bracketed, and the section's confidence stays low.
 
-**Why better than v1:** v1 filled gaps with plausible inventiveness. v2 stays closed-book on the uploaded packet and surfaces incompleteness for HITL.
-
-**Talking point:** *Missing evidence is a feature of diligence, not a bug to paper over.*
+**Talking point:** *Missing evidence is a finding for the reviewer. The system does not fill the gap with invented facts.*
 
 ---
 
-### Use case 4 — HITL gate before IC-facing export
+### Use case 4: Review gate before export
 
-**Persona:** Senior associate who will not put an unreviewed draft in the data room.
+**Persona:** Senior analyst who will not release an unreviewed draft.
 
 **Flow:**
 
-1. Attempt export while low-confidence sections remain → **blocked**.
-2. Edit a shaky sentence / number in the review UI.
-3. Re-verify affected claims.
-4. Approve (or override with a written reason).
-5. Download versioned package: editable docx, claim→quote appendix, CRM JSON (`final_memo_v{n}.*`).
+1. Try to export while a low-confidence section is unapproved. Export is **blocked**, and the response says why (the API returns a 403 with the reason).
+2. Edit a claim or a figure in Review. Re-verify the section.
+3. Approve the section, or override it with a written reason.
+4. Export. The files are `final_memo_v{n}.docx`, `final_memo_v{n}_metadata.json`, and the citation appendix.
 
-**Why better than v1:** v1 showed a “needs review” banner and still exported. v2 makes export a **capability unlock**, not decoration—and versions each approved release.
-
-**Show:** Before/after file names (`v1` → `v2`) after a forced re-approve.
+**Show:** The file names before and after a second export, so the version increments.
 
 ---
 
-### Use case 5 — Hybrid retrieval on “un-embeddable” jargon
+### Use case 5: Hybrid retrieval on exact terms
 
-**Persona:** Demo for eng / interviewers who ask “why not just Chroma?”
+**Persona:** An engineering reviewer asking why not just use a vector database.
 
 **Flow:**
 
-1. Query a term that BM25 loves (exact ticker-ish codes, odd account names, OCR quirks).
-2. Contrast with a semantic paraphrase question (“why did margins expand?”).
-3. Explain RRF-style fusion over the same semantic chunks.
+1. Query an exact term, such as a ticker-style code or an unusual account name. BM25 is strong here.
+2. Query a paraphrase, such as "why did margins expand?" Dense search is strong here.
+3. Explain that both rankings are fused with RRF over the same chunks.
 
-**Why better than v1:** Dense-only + char chunks missed terminology; soft embed failures could empty the index silently. Hybrid + fail-loud avoids confident nonsense from empty context.
+**Caveat to state:** If Gemini embeddings fail, dense retrieval uses deterministic local vectors for that run, and the log shows a warning. Quality drops in that case.
 
 ---
 
-### Use case 6 — Job reliability under infra hiccups
+### Use case 6: Job behavior when infrastructure fails
 
-**Persona:** Demo for “is this production-shaped?” skeptics.
+**Persona:** An engineering reviewer asking whether this is production-shaped.
 
 **Flow:**
 
-1. Show `/api/health` while Redis is up.
-2. Stop Redis / worker briefly mid-run or before enqueue.
-3. Surface typed SSE / API error codes (not a generic 500 banner).
-4. Restart stack; re-run cleanly with `job_id` in structured logs.
+1. Show `GET /api/health` while Redis is running. It reports Redis and API-key status.
+2. Stop Redis, then start a new job. Show the error the API or console returns. Error codes are defined in `backend/api/jobs.py`.
+3. Restart Redis and the worker, then run a job again.
 
-**Why better than v1:** In-memory threads don’t survive restarts, don’t queue, and don’t compose with health checks. Redis + RQ is still a **local demo ops** setup—but it’s the shape you’d harden later.
-
-**Honest caveat:** Not multi-tenant auth, not K8s, not SSO—say that out loud.
+**Caveat to state:** This is a local setup. There is no multi-tenant authentication, no SSO, and no Kubernetes deployment.
 
 ---
 
-### Use case 7 — Offline eval as regression proof
+### Use case 7: Offline checks as regression evidence
 
-**Persona:** Interviewer asking “how do you know it got better?”
+**Persona:** Reviewer asking how you know a change did not break the pipeline.
 
 **Flow:**
 
-1. Run `python -m pytest tests/ -q` and `python -m evals.run_eval` on `gold_deal`.
-2. Call out metrics:
-   - Supported claim rate  
-   - Unsupported / contradicted rate  
-   - Reconcile flag precision & recall vs `expected.json`  
-   - Latency / cost from logs (approx)
+1. Run `python -m pytest tests -q` and show the summary line.
+2. Run `python -m evals.run_eval`. It replays recorded responses for `gold_deal` and prints the metrics it computes.
+3. Read the metrics from the printed output at the time of the demo. Do not quote numbers from this guide.
 
-**Why better than v1:** v1 had anecdotal demos. v2 has a cassette path for CI-friendly offline scoring and an optional live Gemini gate (`RUN_LIVE_EVAL=1`).
-
-**Talking point:** *Success is measurable claim support and real flags—not memo eloquence.*
+**Talking point:** *These checks catch regressions on known inputs. They do not show accuracy on new deals. Accuracy on new deals needs a held-out evaluation, and the README and `docs/FINANCIAL_LOCAL.md` say so.*
 
 ---
 
-### Use case 8 — CRM / machine-readable handoff
+### Use case 8: Machine-readable handoff
 
-**Persona:** Ops wanting the memo in a system of record, not only Word.
+**Persona:** Operations lead who wants the memo in a system, not only in Word.
 
 **Flow:**
 
-1. Complete HITL approval.
-2. Export JSON alongside docx + claim appendix.
-3. Walk one field: company name, key metric with period, citation pointer.
+1. Complete the review.
+2. Export. Download the metadata JSON next to the Word file.
+3. Show one field in the JSON: a company name, a metric with its period, or a citation pointer.
 
-**Why better than v1:** Outputs are deliberate packages for humans **and** downstream systems—gated by the same approval path.
-
----
-
-### Use case 9 — What we deliberately do *not* do (negative use cases)
-
-Use these when someone asks for LinkedIn scrapes, buy recommendations, or auto-risk scores.
-
-| Ask | Correct product answer |
-|-----|------------------------|
-| “Rate this deal 1–10” | Out of scope—drafts and cites only; humans own judgment |
-| “Enrich from G2 / LinkedIn / web” | Not shipped (`web_enrichment.py` is placeholder); synthesis is closed-book on the packet |
-| “Just export for me, skip review” | Blocked when confidence gate fails; override requires reason |
-| “Trust LLM confidence alone” | Verification is model-based and fallible—HITL is the safety net |
-
-Showing restraint builds trust faster than feature sprawl.
+The metadata is saved with the export and records the reviewer decisions. It is produced by the same gate as the Word file.
 
 ---
 
-## Proposal / requirements alignment (quick table)
+### Use case 9: What the system does not do
 
-| Requirement | Demo proof |
-|-------------|------------|
-| DD → grounded memo draft + citations | Review UI + claim appendix |
-| Automate drafting; **no** investment judgment | No buy/sell score in UI or exports |
-| Inputs: PDF, CSV, Excel, Word, .txt, optional template | Multi-file upload / `data/raw/` |
-| Outputs: editable docx, claim→quote appendix, CRM JSON, versioned HITL packages | Export step after approve |
-| Safety: evidence gating, numeric flags, confidence + human approval | Blocked export + reconcile flags |
+Use this when someone asks for a buy recommendation, a risk score, or web enrichment.
 
----
+| Request | Answer |
+|---------|--------|
+| "Rate this deal from 1 to 10." | Out of scope. DMAG drafts and cites. People make the judgment. |
+| "Pull in LinkedIn or G2 data." | Not shipped. `backend/dmag/web_enrichment.py` is a placeholder that the pipeline does not import. Synthesis uses only the uploaded packet. |
+| "Export now and skip review." | Blocked by the gate. Override requires a written reason. |
+| "The model's confidence is enough." | Verification is model-based and can be wrong. Review is required. |
 
-## Honest limits (say these in every demo)
-
-- **No investment judgment** — drafts and cites; humans approve before export.  
-- **Closed-book on your packet** — web/LinkedIn/G2 enrichment is not shipped.  
-- **LLM judgment is fallible** — claim verification is model-based; HITL is the safety net.  
-- **Local demo ops** — Redis+RQ is production-*shaped*, not multi-tenant cloud SSO.
+Saying no to these builds more trust than adding features.
 
 ---
 
-## Checklist before you present
+## Requirements alignment
 
-- [ ] Redis up; worker connected; API health green  
-- [ ] `.env` has `GEMINI_API_KEY` (or rely on offline cassette eval only)  
-- [ ] Sample packet ready (`gold_deal` or sanitized real CIM)  
-- [ ] Know one intentional numeric conflict and one formatting non-conflict  
-- [ ] Know how to show blocked export → approve → `final_memo_v{n}`  
-- [ ] One slide or verbal line on eval metrics  
+| Requirement | Where to show it |
+|-------------|------------------|
+| Due diligence packet to grounded memo draft with citations | Review screen and the citation appendix |
+| Drafting is automated; investment judgment is not | No buy/sell score in the console or the export |
+| Inputs: PDF, CSV, Excel, Word, text | Upload in the Deal Room, or files in `backend/data/raw/` |
+| Outputs: editable Word file, citation appendix, metadata JSON, versioned exports | Export step after approval |
+| Evidence gating, numeric flags, confidence, human approval | Blocked export and reconcile flags |
+
+---
+
+## Limits to state in every demo
+
+- **No investment judgment.** DMAG drafts and cites. Humans approve before export.
+- **Closed to outside sources.** The packet is the only source. Web and LinkedIn/G2 enrichment is not shipped.
+- **Model-based verification can be wrong.** Review is the safety net.
+- **Figures from charts and scans need a person.** They stay unresolved until a reviewer confirms them.
+- **Local prototype.** Redis + RQ runs on one machine. There is no authentication and no multi-tenant isolation.
+- **Accuracy on new deals is not established here.** See the README's Status section and the benchmark documents.
+
+---
+
+## Checklist before presenting
+
+- [ ] Redis running; worker running; `/api/health` responds
+- [ ] `.env` has `GEMINI_API_KEY`, or you are using only the offline replay
+- [ ] Sample packet ready (`gold_deal` or a sanitized packet)
+- [ ] You know one intended numeric conflict and one formatting difference that should not be flagged
+- [ ] You know how to show a blocked export, then approval, then the versioned files
+- [ ] You have run the offline checks and know where the metrics appear in the output
 
 ---
 
 ## Closing line
 
-DMAG is better than v1 not because the prose is nicer, but because **every section earns its confidence from claim-level evidence**, **numbers are reconciled after normalization**, and **export is gated by a real human workflow**—backed by jobs, health, and measurable evals instead of a demo-day script.
+DMAG is useful because each section's confidence comes from claim-level checks against its sources, numbers are compared after normalization, and export needs a person's approval. The job queue, health checks and offline tests make the pipeline repeatable on a local machine. They do not establish accuracy on new deals.

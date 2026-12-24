@@ -7,7 +7,7 @@ was considered and explicitly left out of scope for this version.
 Do not import this module from the pipeline. Kept only as a placeholder so the
 roadmap is visible without implying a live enrichment path.
 
-See README.md "Honest limits" and docs/INTERVIEW.md.
+See the "Limits" section of README.md.
 """
 
 
