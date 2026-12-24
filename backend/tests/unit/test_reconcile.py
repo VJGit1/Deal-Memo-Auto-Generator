@@ -32,6 +32,16 @@ def test_reconciler_no_flag_when_values_match():
     assert flags == []
 
 
+def test_reconciler_does_not_compare_different_properties():
+    north = _ev("Revenue", "52.9M", doc="CIM.txt")
+    south = _ev("Revenue", "48.4M", doc="Tax_Return.txt")
+    north.entity = "North Property"
+    south.entity = "South Property"
+    assert Reconciler().reconcile([north, south])[1] == []
+    south.entity = "north property"
+    assert len(Reconciler().reconcile([north, south])[1]) == 1
+
+
 def test_reconciler_flags_string_mismatch_same_metric_year():
     evidence = [
         _ev("Revenue", "52.9M", doc="CIM.txt"),

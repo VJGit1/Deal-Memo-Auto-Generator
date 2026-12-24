@@ -1,7 +1,12 @@
 from types import SimpleNamespace
 
-from dmag.financial_source import ProposedFigure, normalized_figure, verify_figure
+import pytest
+
+from dmag.financial_source import (
+    ProposedFigure, dated_prose_figures, normalized_figure, structured_pdf_figures, verify_figure,
+)
 from dmag.ingest import _pdf_page
+from dmag.models import DocChunk, SourceCell
 from dmag.schema import DocumentCoverage
 
 
@@ -48,3 +53,102 @@ def test_pdf_units_and_period_specific_notes_survive_split_table_cells():
     assert estimated.reporting_status == "estimated"
     assert estimated.source.period_label == "FY2025E(2)"
     assert "Excludes the pending divestiture." in estimated.source.context
+
+
+def test_misnumbered_cell_recovers_only_a_unique_exact_source_match():
+    header = (SourceCell(""), SourceCell("FY2024"), SourceCell("FY2025"))
+    row = (SourceCell("Net Revenue"), SourceCell("82.5", address="B2"), SourceCell("82.5", address="C2"))
+    chunk = DocChunk("", "statement.pdf", 5, "table", rows=(header, row))
+    proposal = ProposedFigure(
+        chunk_id="table", row=2, column=1, metric_name="Net Revenue",
+        fiscal_year="FY2024", value="82.5",
+    )
+
+    evidence = verify_figure(proposal, chunk)
+    assert evidence.source.cell == "B2"
+    assert evidence.source_quote == "Net Revenue | 82.5 | 82.5"
+
+    with pytest.raises(ValueError, match="selected cell"):
+        verify_figure(proposal.model_copy(update={"value": "82.6"}), chunk)
+    chunk.rows += ((SourceCell("Net Revenue"), SourceCell("82.5", address="B3")),)
+    with pytest.raises(ValueError, match="Multiple source cells"):
+        verify_figure(proposal, chunk)
+
+
+def test_explicit_year_range_extracts_only_its_paired_prose_amounts():
+    chunk = DocChunk(
+        "From 2001 to 2005, net revenue and EBITDA grew at annual rates\n"
+        "of 7.8% and 33.6%, respectively, with revenues increasing from $242.5 million to $328.0\n"
+        "million and EBITDA increasing from $28.1 million to $89.4 million.",
+        "statement.pdf", 6, "page-6",
+        line_boxes=((10, 10, 100, 20), (10, 25, 120, 35), (10, 40, 90, 50)),
+    )
+    figures = dated_prose_figures(chunk)
+    assert [(figure.metric_name, figure.fiscal_year, normalized_figure(figure)) for figure in figures] == [
+        ("revenues", "2001", 242_500_000), ("revenues", "2005", 328_000_000),
+        ("EBITDA", "2001", 28_100_000), ("EBITDA", "2005", 89_400_000),
+    ]
+    assert all(figure.source.bbox == (10, 10, 120, 50) for figure in figures)
+
+    chunk.text = "From 2001 to 2005, results rose, with revenues increasing from $242.5 to $328.0 million."
+    assert dated_prose_figures(chunk) == []
+    chunk.text = "From 2001 to 2005, figures rose in 2004, with EBITDA increasing from $28.1 million to $89.4 million."
+    assert dated_prose_figures(chunk) == []
+
+
+def test_borderless_statement_uses_printed_year_columns_and_retains_full_labels():
+    text_rows = [
+        [("($ in millions)", 350)],
+        [("Year Ended December 31,", 300)],
+        [("2004", 300), ("2005", 350), ("2006E(1)", 400)],
+        [("Net income", 100), ("$20.9", 300), ("$32.0", 350), ("$25.6", 400)],
+        [("Depreciation", 100), ("and amortization", 165), ("23.5", 300), ("23.3", 350), ("28.6", 400)],
+        [("Other current assets", 100), ("(0.3", 300), (")", 313), ("(0.7)", 350), ("(2.5)", 400)],
+        [("Sale of securities", 100), ("—", 300), ("4.2", 350), ("—", 400)],
+        [("(1) Includes acquisition.", 100)],
+    ]
+    words = []
+    lines = []
+    for row_number, row in enumerate(text_rows):
+        top = 50 + 12 * row_number
+        line_words = [
+            {"text": text, "x0": left, "x1": left + min(len(text) * 3, 30), "top": top, "bottom": top + 6}
+            for text, left in row
+        ]
+        words.extend(line_words)
+        lines.append({
+            "text": " ".join(text for text, _ in row), "x0": line_words[0]["x0"],
+            "x1": line_words[-1]["x1"], "top": top, "bottom": top + 6,
+        })
+    page = SimpleNamespace(
+        extract_text_lines=lambda **_: lines, extract_words=lambda: words, find_tables=lambda: [],
+    )
+    coverage = DocumentCoverage(document="cash-flow.pdf", unit="page")
+    prose, table = _pdf_page(coverage.document, 49, page, coverage)
+
+    assert "Depreciation" not in prose.text
+    assert table.rows[2][0].text == "Depreciation and amortization"
+    assert [cell.text for cell in table.rows[0]] == ["", "2004", "2005", "2006E(1)"]
+    record = verify_figure(ProposedFigure(
+        chunk_id=table.chunk_id, row=3, column=4, metric_name="Depreciation and amortization",
+        value="28.6", fiscal_year="2006E",
+    ), table)
+    assert normalized_figure(record) == 28_600_000
+    assert record.reporting_status == "estimated"
+    assert "Includes acquisition" in record.source.context
+    assert table.rows[3][1].text == "(0.3 )"
+    sparse = [figure for figure in structured_pdf_figures(table) if figure.metric_name == "Sale of securities"]
+    assert [(figure.fiscal_year, normalized_figure(figure)) for figure in sparse] == [("2005", 4_200_000)]
+
+
+def test_misnumbered_prose_line_requires_a_unique_verbatim_quote():
+    quote = "Revenue was $10 million in 2024."
+    chunk = DocChunk(f"Heading\n{quote}", "memo.pdf", 2, "prose")
+    proposal = ProposedFigure(
+        chunk_id=chunk.chunk_id, row=3, metric_name="Revenue", value="$10 million",
+        fiscal_year="2024", quote=quote,
+    )
+    assert verify_figure(proposal, chunk).source.line == 2
+    chunk.text = f"{quote}\n{quote}"
+    with pytest.raises(ValueError, match="outside the supplied text"):
+        verify_figure(proposal, chunk)

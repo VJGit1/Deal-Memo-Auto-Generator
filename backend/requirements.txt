@@ -1,27 +1,2 @@
-# DMAG - Deal Memo Auto Generator
-pydantic>=2.0
-pdfplumber>=0.10
-python-docx>=1.0
-docxtpl>=0.16
-python-dotenv>=1.0
-google-genai>=1.0
-pandas>=2.0
-openpyxl>=3.1
-requests>=2.28
-fastapi>=0.110
-uvicorn[standard]>=0.27
-sse-starlette>=2.0
-python-multipart>=0.0.9
-
-# Phase 2 — hybrid retrieval
-rank_bm25>=0.2.2
-chromadb>=0.5.0
-
-# Phase 5 — jobs + observability
-redis>=5.0
-rq>=1.16
-structlog>=24.1
-
-# Eval / tests
-pytest>=8.0
-pytest-asyncio>=0.23
+# Dependencies are defined once, in pyproject.toml. Run from backend/:  pip install -r requirements.txt
+-e .[dev]

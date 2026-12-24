@@ -6,19 +6,21 @@ const highlightLabels = {
   passage: "Cited passage",
   row: "Row label",
   period: "Period header",
+  region: "Unresolved region",
 };
 
-export function PdfSourceViewer({ jobId, preview, pageNumber, onClose }: {
+export function PdfSourceViewer({ jobId, preview, pageNumber, sourceKind, onClose }: {
   jobId: string;
   preview?: SourcePreview;
   pageNumber: number;
+  sourceKind?: "table" | "chart" | "prose" | null;
   onClose: () => void;
 }) {
   const [zoomed, setZoomed] = useState(false);
   const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
   const viewport = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLImageElement>(null);
-  const primary = preview?.highlights.find(({ kind }) => kind === "value" || kind === "passage");
+  const primary = preview?.highlights.find(({ kind }) => kind === "value" || kind === "passage" || kind === "region");
 
   const revealCitation = useCallback(() => {
     const scroller = viewport.current;
@@ -36,6 +38,9 @@ export function PdfSourceViewer({ jobId, preview, pageNumber, onClose }: {
   }, [revealCitation, zoomed, loadState]);
 
   const unavailable = !preview || loadState === "error";
+  const labels = sourceKind === "chart"
+    ? { ...highlightLabels, row: "Chart title", period: "Year label" }
+    : highlightLabels;
   return (
     <section className="pdf-source-viewer" aria-label={`Source PDF page ${pageNumber}`}>
       <div className="pdf-source-toolbar">
@@ -76,7 +81,7 @@ export function PdfSourceViewer({ jobId, preview, pageNumber, onClose }: {
           </div>
           {loadState === "ready" && (
             <p className="evidence-metadata">
-              {preview.highlights.length ? preview.highlights.map(({ kind }) => highlightLabels[kind]).join(" · ") : "Source page only. No verified highlight coordinates."}
+              {preview.highlights.length ? preview.highlights.map(({ kind }) => labels[kind]).join(" · ") : "Source page only. No verified highlight coordinates."}
             </p>
           )}
         </>

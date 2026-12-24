@@ -1,0 +1,74 @@
+{
+  "documents": [
+    {
+      "file": "alphabet-2024.pdf",
+      "url": "https://s206.q4cdn.com/479360582/files/doc_financials/2025/q4/2024-annual-report.pdf",
+      "sha256": "745700dad59d69a137d705194b7944c91dc1fb1d5de6b3866df0da7db9cee2d6",
+      "currency": "$",
+      "scale": 1000000,
+      "raster_page": 58,
+      "cases": [{
+        "id": "consolidated-income",
+        "kind": "table",
+        "pages": [58],
+        "region": [67, 176, 576, 395],
+        "periods": [{"label": "2022"}, {"label": "2023"}, {"label": "2024"}],
+        "anchor_x": [425, 492, 562],
+        "series": [
+          {"metric": "Revenues", "amounts": ["282836", "307394", "350018"], "anchor_y": 183},
+          {"metric": "Cost of revenues", "amounts": ["126203", "133332", "146306"], "anchor_y": 214},
+          {"metric": "Research and development", "amounts": ["39500", "45427", "49326"], "anchor_y": 230},
+          {"metric": "Sales and marketing", "amounts": ["26567", "27917", "27808"], "anchor_y": 246},
+          {"metric": "General and administrative", "amounts": ["15724", "16425", "14188"], "anchor_y": 261},
+          {"metric": "Total costs and expenses", "amounts": ["207994", "223101", "237628"], "anchor_y": 277},
+          {"metric": "Income from operations", "amounts": ["74842", "84293", "112390"], "anchor_y": 293},
+          {"metric": "Other income (expense), net", "amounts": ["-3514", "1424", "7425"], "anchor_y": 309},
+          {"metric": "Income before income taxes", "amounts": ["71328", "85717", "119815"], "anchor_y": 324},
+          {"metric": "Provision for income taxes", "amounts": ["11356", "11922", "19697"], "anchor_y": 340},
+          {"metric": "Net income", "amounts": ["59972", "73795", "100118"], "anchor_y": 356},
+          {"metric": "Basic net income per share (Note 12)", "unit": "per_share", "scale": null, "amounts": ["4.59", "5.84", "8.13"], "anchor_y": 375},
+          {"metric": "Diluted net income per share (Note 12)", "unit": "per_share", "scale": null, "amounts": ["4.56", "5.80", "8.04"], "anchor_y": 390}
+        ]
+      }]
+    },
+    {
+      "file": "dcm-2025.pdf",
+      "url": "https://ir.datacm.com/wp-content/uploads/2025/09/Q2-2025-DCM-Investor-Presentation_vF-1.pdf",
+      "sha256": "77e10712ff08c39f899b4771b2b2c2fe01f7a94e88919d9c27e7da280518a408",
+      "currency": "$",
+      "scale": 1000000,
+      "cases": [{
+        "id": "adjusted-ebitda-and-margin",
+        "kind": "chart",
+        "pages": [17],
+        "region": [100, 130, 586, 480],
+        "periods": [
+          {"label": "2021", "basis": "adjusted"}, {"label": "2022", "basis": "adjusted"},
+          {"label": "2023", "basis": "adjusted"}, {"label": "2024", "basis": "adjusted"}
+        ],
+        "series": [
+          {"metric": "Adjusted EBITDA", "amounts": ["35.6", "41.0", "53.4", "63.9"], "value_points": [[212.5, 288], [301.4, 265.7], [390.5, 214.2], [479.4, 170.6]]},
+          {"metric": "Adjusted EBITDA Margin", "currency": null, "unit": "percentage", "scale": null, "amounts": ["15.1", "15.0", "11.9", "13.3"], "value_points": [[210.9, 377.3], [299.9, 378.3], [388.9, 397.2], [477.8, 388.5]]}
+        ]
+      }]
+    },
+    {
+      "file": "walmart-2024.pdf",
+      "url": "https://corporate.walmart.com/content/dam/corporate/documents/newsroom/2024/04/25/walmart-releases-2024-annual-report-and-proxy-statement/walmart-inc-2024-annual-report.pdf",
+      "sha256": "68ac2d343b54d80ebde1bc900dcfd6fbee3bc855a18dd0959d37c9592a5144a8",
+      "currency": "$",
+      "cases": [{
+        "id": "unlabeled-total-return-plot",
+        "kind": "chart",
+        "pages": [99],
+        "region": [312, 459, 534, 575],
+        "periods": [{"label": "2019"}, {"label": "2020"}, {"label": "2021"}, {"label": "2022"}, {"label": "2023"}, {"label": "2024"}],
+        "series": [
+          {"entity": "Walmart Inc.", "metric": "Cumulative total return", "amounts": [null, null, null, null, null, null]},
+          {"entity": "S&P 500 Index", "metric": "Cumulative total return", "amounts": [null, null, null, null, null, null]},
+          {"entity": "S&P 500 Consumer Discretionary Distribution and Retailing Index", "metric": "Cumulative total return", "amounts": [null, null, null, null, null, null]}
+        ]
+      }]
+    }
+  ]
+}

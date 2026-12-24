@@ -49,6 +49,14 @@ class Exporter:
         When version > 0, writes final_memo_v{n}.docx and
         final_memo_v{n}_metadata.json (and refreshes unversioned drafts).
         """
+        if any(figure.validation_status in ("unresolved", "rejected")
+               for section in memo.sections for figure in section.financial_evidence):
+            memo = memo.model_copy(deep=True)
+            for section in memo.sections:
+                section.financial_evidence = [
+                    figure for figure in section.financial_evidence
+                    if figure.validation_status not in ("unresolved", "rejected")
+                ]
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self._ensure_template()
 
@@ -160,7 +168,7 @@ class Exporter:
             if sec.financial_evidence:
                 lines.append("")
                 for ev in sec.financial_evidence:
-                    lines.append(f"  • {ev.metric_name}: {ev.value} ({ev.fiscal_year}) — {_financial_location(ev)}")
+                    lines.append(f"  • {_financial_metric(ev)}: {ev.value} ({ev.fiscal_year}) — {_financial_location(ev)}")
             lines.append("")
         return "\n".join(lines)
 
@@ -169,7 +177,7 @@ class Exporter:
             return "No financial metrics extracted."
         lines = ["Metric | Value | Fiscal Year | Source", "--- | --- | --- | ---"]
         for ev in evidence:
-            lines.append(f"{ev.metric_name} | {ev.value} | {ev.fiscal_year} | {_financial_location(ev)}")
+            lines.append(f"{_financial_metric(ev)} | {ev.value} | {ev.fiscal_year} | {_financial_location(ev)}")
         return "\n".join(lines)
 
     def _format_appendix(self, appendix: list[dict]) -> str:
@@ -223,19 +231,28 @@ class Exporter:
                             "quote": "",
                         })
             for ev in sec.financial_evidence:
+                if ev.validation_status in ("unresolved", "rejected"):
+                    continue
                 location = _financial_location(ev)
-                key = ("fin", location, ev.metric_name, ev.fiscal_year, ev.value, ev.basis)
+                key = (
+                    "fin", location, ev.metric_name, ev.entity, ev.fiscal_year, ev.value, ev.basis,
+                    ev.source.bbox if ev.source else None,
+                )
                 if key not in seen:
                     seen.add(key)
                     appendix.append({
                         "doc": ev.doc_name,
                         "page": ev.page_number,
-                        "metric": ev.metric_name,
+                        "metric": _financial_metric(ev),
                         "quote": ev.source_quote,
                         "location": location,
                         "source": ev.source.model_dump() if ev.source else None,
                     })
         return appendix
+
+
+def _financial_metric(evidence: FinancialEvidence) -> str:
+    return f"{evidence.entity} · {evidence.metric_name}" if evidence.entity else evidence.metric_name
 
 
 def _financial_location(evidence: FinancialEvidence) -> str:

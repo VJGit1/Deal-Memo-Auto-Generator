@@ -6,14 +6,14 @@ from PIL import Image
 import pytest
 
 from api import main
+from dmag.financial import FinancialExtractor
 from dmag.financial_source import ProposedFigure, verify_figure
 from dmag.ingest import Ingestor
-from dmag.schema import FinancialEvidence, FinancialSource, MemoOutput, MemoSection
+from dmag.schema import FinancialEvidence, FinancialReviewItem, FinancialSource, MemoOutput, MemoSection
 from dmag.source_preview import capture_source_previews
 
 
-def _make_pdf(path):
-    content = b"BT /F1 18 Tf 40 145 Td (FY2024 Revenue was $82.4M.) Tj ET"
+def _make_pdf(path, content=b"BT /F1 18 Tf 40 145 Td (FY2024 Revenue was $82.4M.) Tj ET"):
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -69,6 +69,19 @@ def test_same_page_has_one_image_and_distinct_source_coordinates(tmp_path):
     assert previews[1]["highlights"][0]["box"] == pytest.approx((160 / 340, 75 / 200, 200 / 340, 100 / 200))
 
 
+def test_unresolved_region_has_clickable_preview_without_any_verified_figures(tmp_path):
+    _make_pdf(tmp_path / "chart.pdf")
+    memo = MemoOutput(company_name="Synthetic", sections=[], financial_review=[FinancialReviewItem(
+        document="chart.pdf", page=1, reason="Unresolved chart", region_id="chart-region",
+        bbox=(38, 25, 300, 74), kind="chart",
+    )])
+    images = {}
+    previews = capture_source_previews(tmp_path, memo, images.__setitem__)
+    preview = previews["chart-region"]
+    assert preview["page_id"] in images
+    assert preview["highlights"][0]["kind"] == "region"
+
+
 def test_source_page_route_only_serves_pages_listed_for_completed_job(monkeypatch):
     job = SimpleNamespace(status="complete", result={"source_previews": {"0": {"page_id": 2}}})
     monkeypatch.setattr(main, "get_job", lambda job_id: job if job_id == "own-job" else None)
@@ -94,3 +107,31 @@ def test_source_page_route_only_serves_pages_listed_for_completed_job(monkeypatc
     job.status = "complete"
     monkeypatch.setattr(main, "load_source_page", lambda *_: None)
     assert client.get(path).status_code == 404
+
+
+def test_vector_chart_preserves_printed_text_without_assigning_values_to_bars(tmp_path, monkeypatch):
+    path = tmp_path / "chart.pdf"
+    _make_pdf(path, rb"""
+        BT /F1 11 Tf 35 167 Td (Historical EBITDA) Tj ET
+        BT /F1 9 Tf 150 167 Td (\($ in millions\)) Tj ET
+        0 0.47 0.84 rg
+        70 50 20 45 re f 115 50 20 55 re f 160 50 20 60 re f
+        0 0 0 rg
+        BT /F1 8 Tf 68 98 Td ($20.0) Tj ET
+        BT /F1 8 Tf 113 108 Td ($25.2) Tj ET
+        BT /F1 8 Tf 32 110 Td ($100.0) Tj ET
+        BT /F1 8 Tf 71 38 Td (2022) Tj ET
+        BT /F1 8 Tf 116 38 Td (2023) Tj ET
+        BT /F1 8 Tf 161 38 Td (2024) Tj ET
+    """)
+    requests = []
+
+    def no_proposals(client, **kwargs):
+        requests.append(kwargs["contents"])
+        return SimpleNamespace(text='{"financial_evidence": []}')
+
+    monkeypatch.setattr("dmag.financial.generate_content", no_proposals)
+    chunks = Ingestor(tmp_path).ingest()
+    assert any("$20.0" in chunk.text and "$25.2" in chunk.text for chunk in chunks)
+    assert FinancialExtractor(None).extract(chunks) == []
+    assert requests

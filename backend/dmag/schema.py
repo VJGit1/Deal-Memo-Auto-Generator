@@ -88,6 +88,7 @@ class FinancialSource(BaseModel):
     row_label: str | None = None
     period_label: str
     reporting_header: str | None = None
+    kind: Literal["table", "chart", "prose"] | None = None
     context: str = ""
 
 
@@ -97,7 +98,11 @@ class FinancialReviewItem(BaseModel):
     sheet: str | None = None
     metric: str = ""
     value: str = ""
+    fiscal_year: str = ""
     reason: str
+    region_id: str | None = None
+    bbox: tuple[float, float, float, float] | None = None
+    kind: Literal["table", "chart", "raster", "prose"] | None = None
 
 
 class FinancialEvidence(BaseModel):
@@ -139,11 +144,18 @@ class FinancialEvidence(BaseModel):
         ),
     ]
     source: FinancialSource | None = None
+    entity: str | None = None
     currency: str | None = None
     scale: int | None = None
-    unit: Literal["percentage"] | None = None
+    unit: Literal["percentage", "per_share"] | None = None
     basis: str | None = None
     reporting_status: Literal["historical", "estimated", "forecast", "projected"] | None = None
+    observation_id: str | None = None
+    region_id: str | None = None
+    extraction_method: str | None = None
+    normalized_value: str | None = None
+    validation_status: Literal["verified", "unresolved", "rejected"] | None = None
+    review_note: str | None = None
 
 
 # --- Memo section: proposal format ---
@@ -210,6 +222,9 @@ class MemoOutput(BaseModel):
     company_name: Annotated[str, Field(description="Company name from documents.")]
     document_coverage: list[DocumentCoverage] = Field(default_factory=list)
     financial_review: list[FinancialReviewItem] = Field(default_factory=list)
+    strict_financial_validation: bool = False
+    financial_review_history: list[dict] = Field(default_factory=list)
+    financial_comparison_pairs: int | None = None
     sections: Annotated[
         list[MemoSection],
         Field(description="Memo sections with content and citations."),

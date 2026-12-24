@@ -318,7 +318,9 @@ def redis_healthy() -> bool:
 
 
 def gemini_key_present() -> bool:
-    return bool(os.getenv("GEMINI_API_KEY"))
+    from dmag.gemini_client import gemini_api_key
+
+    return gemini_api_key() is not None
 
 
 # ---------------------------------------------------------------------------
@@ -337,6 +339,7 @@ def execute_pipeline(job_id: str) -> dict[str, Any]:
     from dmag.config import TEMPLATE_PATH as DEFAULT_TEMPLATE
     from dmag.pipeline import run_pipeline
     from dmag.source_preview import capture_source_previews
+    from dmag.gemini_client import capture_api_usage
 
     t0 = time.perf_counter()
     job = get_job(job_id)
@@ -365,13 +368,14 @@ def execute_pipeline(job_id: str) -> dict[str, Any]:
                 shutil.copyfile(job.template_path, retained_template)
             if retained_template.is_file():
                 template = retained_template
-        result = run_pipeline(
-            raw_dir=job.raw_dir,
-            template_path=template,
-            output_dir=job.output_dir,
-            on_progress=on_progress,
-            job_id=job_id,
-        )
+        with capture_api_usage() as usage:
+            result = run_pipeline(
+                raw_dir=job.raw_dir,
+                template_path=template,
+                output_dir=job.output_dir,
+                on_progress=on_progress,
+                job_id=job_id,
+            )
         on_progress(8, 8, "Preparing cited PDF pages for review...")
         previews = capture_source_previews(
             job.raw_dir, result.memo, lambda page_id, image: save_source_page(job_id, page_id, image)
@@ -385,6 +389,7 @@ def execute_pipeline(job_id: str) -> dict[str, Any]:
                 "section_count": result.section_count,
                 "flag_count": result.flag_count,
                 "supported_claim_rate": result.supported_claim_rate,
+                "api_usage": usage,
             },
             "output_docx": str(result.output_docx),
             "output_json": str(result.output_json),

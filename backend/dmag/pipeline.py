@@ -15,7 +15,9 @@ from pathlib import Path
 from .config import (
     API_DELAY_SEC,
     CONFIDENCE_THRESHOLD,
+    FINANCIAL_ESCALATION,
     GEMINI_MODEL,
+    LOCAL_FINANCIAL_EXTRACTION,
     OUTPUT_DIR,
     RAW_DIR,
     TEMPLATE_PATH,
@@ -29,6 +31,7 @@ from .agent_loop import AgentLoop
 from .synthesis import TemplateMapper
 from .financial import FinancialExtractor, Reconciler
 from .exporter import Exporter
+from .financial_gate import financial_blockers
 
 ProgressCallback = Callable[[int, int, str], None]
 
@@ -72,6 +75,8 @@ def run_pipeline(
     company_name_override: str | None = None,
     confidence_threshold: float | None = None,
     job_id: str | None = None,
+    local_finance: bool = LOCAL_FINANCIAL_EXTRACTION,
+    escalate: bool = FINANCIAL_ESCALATION,
 ) -> PipelineResult:
     """
     Run the full 8-step DMAG pipeline.
@@ -88,7 +93,7 @@ def run_pipeline(
 
     # Step 1: Ingest & Parse
     _notify(on_progress, 1, "Ingesting due diligence documents...")
-    ingestor = Ingestor(raw_dir=raw_dir)
+    ingestor = Ingestor(raw_dir=raw_dir, local_finance=local_finance)
     chunks = ingestor.ingest()
     doc_count = sum(bool(source.read) for source in ingestor.coverage)
     msg = f"Ingested {len(chunks)} chunks from {doc_count} document(s)"
@@ -101,6 +106,10 @@ def run_pipeline(
         )
         log.append(msg)
         _notify(on_progress, 1, msg)
+    extractor = FinancialExtractor(
+        client, job_id=job_id, local_only=local_finance, escalate=escalate, pdf_dir=raw_dir,
+    )
+    all_evidence = extractor.extract(chunks, ingestor.financial_review) if local_finance else None
 
     # Step 2: Semantic Chunking + hybrid index (Chroma dense + BM25)
     _notify(on_progress, 2, "Building hybrid embedding index for RAG retrieval...")
@@ -122,7 +131,7 @@ def run_pipeline(
 
     # Step 4: Grounded Synthesis (retrieve → generate → verify → re-retrieve)
     _notify(on_progress, 4, "Grounded synthesis: retrieve, generate, verify claims...")
-    agent = AgentLoop(client, chunker)
+    agent = AgentLoop(client, chunker, strict_financial=True) if local_finance else AgentLoop(client, chunker)
     sections: list[MemoSection] = []
     for i, title in enumerate(headers):
         _notify(on_progress, 4, f"Grounding section {i + 1}/{len(headers)}: {title}")
@@ -138,8 +147,8 @@ def run_pipeline(
 
     # Step 5: Financial Auto-Fill
     _notify(on_progress, 5, "Checking proposed financial figures against source text and tables...")
-    extractor = FinancialExtractor(client, job_id=job_id)
-    all_evidence = extractor.extract(chunks)
+    if all_evidence is None:
+        all_evidence = extractor.extract(chunks)
 
     fin_keywords = ("financial", "metric", "kpi", "figure", "performance", "historical", "accounting")
     attached = False
@@ -152,13 +161,35 @@ def run_pipeline(
     if not attached and sections and all_evidence:
         sections[0].financial_evidence = all_evidence
 
-    msg = f"Verified {len(all_evidence)} financial figure(s); {len(extractor.review)} item(s) require review"
+    if extractor.escalation["calls"]:
+        esc = extractor.escalation
+        note = (
+            f"Model escalation: {esc['calls']} request(s) for {esc['excerpts']} unresolved excerpt(s); "
+            f"{esc['resolved']} figure(s) passed source checks"
+        )
+        if esc["deferred"]:
+            note += f"; {esc['deferred']} excerpt(s) left unresolved (budget or error)"
+        log.append(note)
+        _notify(on_progress, 5, note)
+    vis = extractor.vision_stats
+    if vis["regions"]:
+        note = (
+            f"Image reading: {vis['calls']} request(s) for {vis['regions']} unresolved region(s); "
+            f"{vis['located']} of {vis['proposed']} proposed figure(s) located in printed text and awaiting confirmation"
+        )
+        if vis["deferred"]:
+            note += f"; {vis['deferred']} region(s) left unresolved (budget or error)"
+        log.append(note)
+        _notify(on_progress, 5, note)
+    msg = f"Verified {sum(f.validation_status == 'verified' for f in all_evidence)} financial figure(s); "\
+          f"{sum(f.validation_status == 'unresolved' for f in all_evidence)} awaiting confirmation; "\
+          f"{len(extractor.review)} item(s) require review"
     log.append(msg)
     _notify(on_progress, 5, msg)
 
     # Company name
-    company_name = company_name_override or getattr(extractor, "company_name", "") or "Unknown"
-    if company_name in ("Unknown", "", "...") and not company_name_override:
+    company_name = company_name_override or getattr(extractor, "company_name", "") or getattr(agent, "company_name", "") or "Unknown"
+    if not local_finance and company_name in ("Unknown", "", "...") and not company_name_override:
         checked = 0
         for dc, _ in index:
             if len(dc.text) > 300:
@@ -215,8 +246,10 @@ def run_pipeline(
     memo = MemoOutput(
         output_type="memo",
         company_name=company_name,
+        strict_financial_validation=local_finance,
         document_coverage=ingestor.coverage,
-        financial_review=extractor.review,
+        financial_comparison_pairs=reconciler.comparable_pairs,
+        financial_review=extractor.review if local_finance else ingestor.financial_review + extractor.review,
         sections=sections,
         flags=flags,
         evidence_appendix=appendix,
@@ -224,7 +257,14 @@ def run_pipeline(
 
     # Step 8: Export
     _notify(on_progress, 8, "Exporting memo to DOCX and CRM JSON...")
-    exporter.export(memo)
+    # The editable result retains the original draft and flags. An on-disk draft
+    # must not publish unsupported financial statements through the CLI.
+    draft = memo.model_copy(deep=True)
+    blocked = financial_blockers(draft)
+    for section in draft.sections:
+        for statement in blocked.get(section.title, []):
+            section.content = section.content.replace(statement, "[Financial statement requires source verification.]")
+    exporter.export(draft)
     msg = f"Exported to {exporter.output_docx.name} and {exporter.output_json.name}"
     log.append(msg)
     _notify(on_progress, 8, msg)

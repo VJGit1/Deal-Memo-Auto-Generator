@@ -1,6 +1,7 @@
 """Verify proposed financial figures against parsed source text and cells."""
 
 import re
+from decimal import Decimal, InvalidOperation
 from math import isfinite
 
 from pydantic import BaseModel, Field
@@ -39,6 +40,21 @@ _CONNECTORS = re.compile(
     r"estimated|projected|forecast|actual|historical|adjusted|pro\s+forma|consolidated|"
     r"approximately|about|as|ended|fiscal|year)\b|[\s:;,=–—-]+", re.I
 )
+_DATED_PASSAGE = re.compile(
+    r"(?<!\w)From\s+(?P<start>(?:19|20)\d{2})\s+to\s+(?P<end>(?:19|20)\d{2}),"
+    r"\s+(?P<body>.+?(?:\.(?=\s|$)|$))",
+    re.I | re.S,
+)
+_AMOUNT_PAIR = re.compile(
+    rf"\b(?:with|and)\s+(?P<label>(?:consolidated\s+)?(?:net\s+)?revenues?|(?:adjusted\s+)?EBITDA)"
+    rf"\s+(?:increasing|decreasing|growing|declining|rising|falling)\s+from\s+"
+    rf"(?P<first>{_NUMBER.pattern})\s+to\s+(?P<last>{_NUMBER.pattern})(?=\s*(?:[,;.]|and\b|$))",
+    re.I,
+)
+_STANDALONE_METRIC = re.compile(
+    r"\b(?:net revenue|total revenues?|revenue|adjusted EBITDA|EBITDA|net income|operating income|"
+    r"net profit|gross profit|gross margin|operating margin|capital expenditures|free cash flow)\b", re.I,
+)
 
 
 class ProposedFigure(BaseModel):
@@ -51,8 +67,7 @@ class ProposedFigure(BaseModel):
     quote: str = ""
 
 
-def verify_figure(proposal: ProposedFigure, chunk: DocChunk) -> FinancialEvidence:
-    """Derive a financial record from one verified cell or one unambiguous sentence."""
+def _check_source(proposal: ProposedFigure, chunk: DocChunk) -> tuple[str, str, str, FinancialSource]:
     if chunk.rows:
         raw_value, period, quote, source = _table_source(proposal, chunk)
     else:
@@ -61,6 +76,118 @@ def verify_figure(proposal: ProposedFigure, chunk: DocChunk) -> FinancialEvidenc
         raise ValueError("The proposed period does not match the source period.")
     if _canonical_value(raw_value) != _canonical_value(proposal.value):
         raise ValueError("The proposed value does not match the source figure.")
+    return raw_value, period, quote, source
+
+
+def _find_source(proposal: ProposedFigure, chunk: DocChunk) -> tuple[str, str, str, FinancialSource]:
+    try:
+        return _check_source(proposal, chunk)
+    except ValueError:
+        if not chunk.rows:
+            words = proposal.quote.split()
+            if not words:
+                raise
+            pattern = r"\s+".join(re.escape(word) for word in words)
+            matches = list(re.finditer(pattern, chunk.text, re.I))
+            if len(matches) != 1:
+                raise
+            row = chunk.text.count("\n", 0, matches[0].start()) + 1
+            if row == proposal.row:
+                raise
+            return _check_source(proposal.model_copy(update={"row": row}), chunk)
+        # A model can miscount empty or merged cells. Recover only a unique
+        # match in the same table excerpt that passes the original checks.
+        matched = None
+        expected_value = _canonical_value(proposal.value)
+        for row_number, row in enumerate(chunk.rows, 1):
+            for column, cell in enumerate(row, 1):
+                if not cell.text or _canonical_value(cell.text) != expected_value:
+                    continue
+                candidate = proposal.model_copy(update={"row": row_number, "column": column})
+                try:
+                    source = _check_source(candidate, chunk)
+                except ValueError:
+                    continue
+                if matched is not None:
+                    raise ValueError("Multiple source cells matched the proposed metric, period, and value.")
+                matched = source
+        if matched is None:
+            raise
+        return matched
+
+
+def verify_figure(proposal: ProposedFigure, chunk: DocChunk) -> FinancialEvidence:
+    """Derive a financial record from one verified cell or one unambiguous sentence."""
+    raw_value, period, quote, source = _find_source(proposal, chunk)
+    return _build_evidence(chunk, raw_value, period, quote, source)
+
+
+def structured_pdf_figures(chunk: DocChunk) -> list[FinancialEvidence]:
+    """Accept figures whose geometry establishes the metric, period and printed amount."""
+    figures = []
+    if not chunk.annual_statement or not chunk.rows:
+        return figures
+    for row_number, row in enumerate(chunk.rows[1:], 2):
+        for column, cell in enumerate(row[1:], 2):
+            if column > len(chunk.rows[0]) or not _NUMBER.fullmatch(cell.text):
+                continue
+            period = _PERIOD.search(chunk.rows[0][column - 1].text)
+            if period is None:
+                continue
+            proposal = ProposedFigure(
+                chunk_id=chunk.chunk_id, row=row_number, column=column, metric_name=row[0].text,
+                value=cell.text, fiscal_year=period[0],
+            )
+            try:
+                raw_value, label, quote, source = _check_source(proposal, chunk)
+                figures.append(_build_evidence(chunk, raw_value, label, quote, source))
+            except ValueError:
+                continue
+    return figures
+
+
+def dated_prose_figures(chunk: DocChunk) -> list[FinancialEvidence]:
+    """Read explicit from/to figure pairs in prose with a stated year range."""
+    if chunk.is_table:
+        return []
+    figures = []
+    for passage in _DATED_PASSAGE.finditer(chunk.text):
+        start, end = passage.group("start", "end")
+        if start >= end or _PERIOD.search(passage["body"]):
+            continue
+        quote = " ".join(passage[0].split())
+        index = chunk.text.count("\n", 0, passage.start())
+        final_index = chunk.text.count("\n", 0, passage.end())
+        boxes = chunk.line_boxes[index:final_index + 1]
+        bbox = (
+            min(box[0] for box in boxes), min(box[1] for box in boxes),
+            max(box[2] for box in boxes), max(box[3] for box in boxes),
+        ) if boxes else None
+        for pair in _AMOUNT_PAIR.finditer(passage["body"]):
+            label = " ".join(pair["label"].split())
+            paired_figures = []
+            for period, amount in zip((start, end), pair.group("first", "last")):
+                source = FinancialSource(
+                    chunk_id=chunk.chunk_id, line=chunk.first_line + index, bbox=bbox,
+                    row_label=label, period_label=period, context=quote, kind="prose",
+                )
+                try:
+                    paired_figures.append(_build_evidence(chunk, " ".join(amount.split()), period, quote, source))
+                except ValueError:
+                    break
+            if (
+                len(paired_figures) == 2
+                and not any(figure.unit == "percentage" for figure in paired_figures)
+                and bool(paired_figures[0].scale) == bool(paired_figures[1].scale)
+            ):
+                figures.extend(paired_figures)
+    return figures
+
+
+def _build_evidence(
+    chunk: DocChunk, raw_value: str, period: str, quote: str, source: FinancialSource,
+    *, entity: str | None = None,
+) -> FinancialEvidence:
     source_context = " ".join((raw_value, period, source.row_label or "", source.context))
     codes = {code.upper() for code in _CURRENCY_CODE.findall(source_context)}
     symbols = set(_SYMBOL.findall(source_context))
@@ -70,7 +197,8 @@ def verify_figure(proposal: ProposedFigure, chunk: DocChunk) -> FinancialEvidenc
     if len(codes) > 1 or len(symbols) > 1 or (code and symbol and symbol != expected_symbol):
         raise ValueError("Currency is ambiguous in the source context.")
     is_percentage = any("%" in text for text in (raw_value, source.row_label or "", source.period_label))
-    scale = None if is_percentage else _scale(raw_value, source_context)
+    is_per_share = bool(re.search(r"\bper (?:common )?share\b|\bEPS\b", source.row_label or "", re.I))
+    scale = None if is_percentage or is_per_share else _scale(raw_value, source_context)
     flags = []
     if re.search(r"\bpro[ -]forma\b|\bPF\b", source_context, re.I):
         flags.append("pro forma")
@@ -90,16 +218,17 @@ def verify_figure(proposal: ProposedFigure, chunk: DocChunk) -> FinancialEvidenc
     else:
         status = None
     evidence = FinancialEvidence(
-        metric_name=source.row_label or proposal.metric_name.strip(),
+        metric_name=source.row_label or "",
         value=raw_value,
         fiscal_year=period,
         source_quote=quote,
         page_number=chunk.page,
         doc_name=chunk.doc_name,
         source=source,
+        entity=entity,
         currency=None if is_percentage else code or symbol,
         scale=scale,
-        unit="percentage" if is_percentage else None,
+        unit="percentage" if is_percentage else "per_share" if is_per_share else None,
         basis=", ".join(flags) or None,
         reporting_status=status,
     )
@@ -185,6 +314,7 @@ def _table_source(proposal: ProposedFigure, chunk: DocChunk) -> tuple[str, str, 
     quote = " | ".join(c.text for c in row)
     return cell.text, period, quote, FinancialSource(
         chunk_id=chunk.chunk_id, sheet=chunk.sheet, cell=cell.address, bbox=cell.bbox,
+        kind="table",
         row_label_bbox=label_cell_for_bbox.bbox if label_cell_for_bbox else None,
         period_label_bbox=period_bbox,
         row_label=labels[0], period_label=period_label, reporting_header=reporting_header, context=context,
@@ -243,7 +373,7 @@ def _text_source(proposal: ProposedFigure, chunk: DocChunk) -> tuple[str, str, s
         )
     return amount[0].strip(), period[0], sentence, FinancialSource(
         chunk_id=chunk.chunk_id, line=chunk.first_line + index, bbox=bbox,
-        row_label=label[0], period_label=period[0], context=sentence,
+        row_label=label[0], period_label=period[0], context=sentence, kind="prose",
     )
 
 
@@ -288,3 +418,80 @@ def normalized_figure(evidence: FinancialEvidence) -> float | None:
     if number is None or not isfinite(number):
         return None
     return number * (evidence.scale or 1)
+
+
+def exact_normalized_value(value: str, scale: int | None = None) -> Decimal | None:
+    """Normalize a printed decimal without rounding through binary floats."""
+    text = _CURRENCY_CODE.sub("", value).replace("−", "-")
+    text = _SYMBOL.sub("", text).strip()
+    suffix = _SUFFIX.search(text)
+    if suffix:
+        scale = _SCALE_WORDS[suffix[1].lower()]
+        text = text[:suffix.start()] + (")" if text.endswith(")") else "")
+    negative = text.startswith("(") and text.endswith(")")
+    if negative:
+        text = text[1:-1].strip()
+    text = text.removesuffix("%").strip().replace(",", "")
+    if not re.fullmatch(r"[+-]?\d+(?:\.\d+)?", text):
+        return None
+    try:
+        number = Decimal(text) * (scale or 1)
+    except InvalidOperation:
+        return None
+    return -number if negative else number
+
+
+def local_financial_figures(chunk: DocChunk) -> list[FinancialEvidence]:
+    """Use the same deterministic rules for the worker and the evaluator."""
+    figures = structured_pdf_figures(chunk)
+    if chunk.annual_statement:
+        return figures
+    if chunk.rows:
+        # The existing verifier remains responsible for tying each value to its column.
+        for index, heading in enumerate(chunk.rows):
+            years = [
+                (column, match[0]) for column, cell in enumerate(heading[1:], 2)
+                if (match := _PERIOD.fullmatch(cell.text.strip()))
+            ]
+            if len(years) < 2:
+                continue
+            for row_number in range(index + 1, len(chunk.rows)):
+                row = chunk.rows[row_number]
+                if sum(bool(_PERIOD.fullmatch(cell.text.strip())) for cell in row[1:]) >= 2:
+                    break
+                for column, year in years:
+                    if len(row) < column or not row[0].text or not _NUMBER.fullmatch(row[column - 1].text):
+                        continue
+                    proposal = ProposedFigure(
+                        chunk_id=chunk.chunk_id, row=row_number + 1, column=column,
+                        metric_name=row[0].text, fiscal_year=year, value=row[column - 1].text,
+                    )
+                    try:
+                        raw, period, quote, source = _check_source(proposal, chunk)
+                        figure = _build_evidence(chunk, raw, period, quote, source)
+                    except ValueError:
+                        continue
+                    # A usable value still needs an explicit unit or currency in this path.
+                    if figure.currency or figure.unit:
+                        figures.append(figure)
+        return figures
+    figures.extend(dated_prose_figures(chunk))
+    for index, line in enumerate(chunk.text.splitlines(), 1):
+        for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z])", line):
+            periods = list(_PERIOD.finditer(sentence))
+            labeled_amounts = [
+                match for match in _NUMBER.finditer(sentence)
+                if _SYMBOL.search(match[0]) or _CURRENCY_CODE.search(match[0]) or "%" in match[0]
+            ]
+            labels = list(_STANDALONE_METRIC.finditer(sentence))
+            if len(periods) != 1 or len(labeled_amounts) != 1 or len(labels) != 1:
+                continue
+            proposal = ProposedFigure(
+                chunk_id=chunk.chunk_id, row=index, metric_name=labels[0][0],
+                fiscal_year=periods[0][0], value=labeled_amounts[0][0].strip(), quote=sentence.strip(),
+            )
+            try:
+                figures.append(verify_figure(proposal, chunk))
+            except ValueError:
+                continue
+    return figures

@@ -12,6 +12,18 @@ export type SectionReviewResult = ReviewPayload & {
   supported_claim_rate: number;
 };
 
+export async function editFinancialEvidence(
+  jobId: string, observationId: string,
+  edit: { action: string; reason: string; value: string | null },
+): Promise<void> {
+  const response = await fetch(`/api/pipeline/${jobId}/financial-evidence/${encodeURIComponent(observationId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(edit),
+  });
+  if (!response.ok) throw new Error(await readError(response));
+}
+
 async function readError(res: Response): Promise<string> {
   const err = await res.json().catch(() => ({ detail: res.statusText }));
   const detail = err.detail;
@@ -135,6 +147,16 @@ export async function exportMemo(
   }
 > {
   const res = await fetch(`/api/pipeline/${jobId}/export`, { method: "POST" });
+  if (!res.ok) throw new Error(await readError(res));
+  return res.json();
+}
+
+export async function acknowledgeFinancial(jobId: string, reason: string): Promise<ReviewPayload> {
+  const res = await fetch(`/api/pipeline/${jobId}/acknowledge-financial`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reason }),
+  });
   if (!res.ok) throw new Error(await readError(res));
   return res.json();
 }

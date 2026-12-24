@@ -20,6 +20,20 @@ import structlog
 from google import genai
 
 from .config import EMBED_MAX_RETRIES, GEMINI_MAX_RETRIES, GEMINI_MODEL
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+_usage: ContextVar[dict | None] = ContextVar("gemini_usage", default=None)
+
+
+@contextmanager
+def capture_api_usage():
+    readings: dict[str, dict] = {}
+    token = _usage.set(readings)
+    try:
+        yield readings
+    finally:
+        _usage.reset(token)
 
 logger = structlog.get_logger(__name__)
 
@@ -75,7 +89,8 @@ def _custom_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
         raise
 
 
-if socket.getaddrinfo is not _custom_getaddrinfo:
+# Opt-in only: for networks that block Google DNS (set DMAG_DNS_FALLBACK=1).
+if os.getenv("DMAG_DNS_FALLBACK") == "1" and socket.getaddrinfo is not _custom_getaddrinfo:
     socket.getaddrinfo = _custom_getaddrinfo
 
 
@@ -114,8 +129,27 @@ def retry_call(
     last_err: BaseException | None = None
     t0 = time.perf_counter()
     for attempt in range(max_retries):
+        readings = _usage.get()
+        counts = readings.setdefault(step or op, {
+            "attempts": 0, "successful": 0, "responses_without_usage": 0,
+            "input_tokens": 0, "output_tokens": 0, "reported_total_tokens": 0,
+        }) if readings is not None else None
+        if counts is not None:
+            counts["attempts"] += 1
         try:
             result = fn()
+            if counts is not None:
+                counts["successful"] += 1
+                usage = getattr(result, "usage_metadata", None)
+                reported = getattr(usage, "total_token_count", None)
+                if isinstance(reported, int):
+                    counts["reported_total_tokens"] += reported
+                    for target, field in (("input_tokens", "prompt_token_count"), ("output_tokens", "candidates_token_count")):
+                        value = getattr(usage, field, None)
+                        if isinstance(value, int):
+                            counts[target] += value
+                else:
+                    counts["responses_without_usage"] += 1
             latency_ms = int((time.perf_counter() - t0) * 1000)
             logger.info(
                 op,
@@ -156,10 +190,15 @@ def retry_call(
     raise last_err
 
 
+def gemini_api_key() -> str | None:
+    """The configured key. GEMINI_API_KEY wins; GOOGLE_API_KEY is accepted as an alias."""
+    return (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip() or None
+
+
 def get_client(api_key: str | None = None) -> genai.Client:
-    key = api_key or os.getenv("GEMINI_API_KEY")
+    key = api_key or gemini_api_key()
     if not key:
-        raise RuntimeError("GEMINI_API_KEY not set")
+        raise RuntimeError("GEMINI_API_KEY not set. Copy .env.example to .env and add your key.")
     return genai.Client(api_key=key)
 
 

@@ -28,3 +28,6 @@ class DocChunk:
     first_line: int = 1
     sheet: str | None = None
     context: str = ""
+    annual_statement: bool = False
+    extraction_method: str = "native_pdf"
+    document_digest: str | None = None

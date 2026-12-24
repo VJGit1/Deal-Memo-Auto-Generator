@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from api import jobs, main, review
 from dmag import pipeline
 from dmag.exporter import Exporter
-from dmag.schema import Claim, MemoOutput, MemoSection
+from dmag.schema import Citation, Claim, FinancialEvidence, FinancialSource, MemoOutput, MemoSection
 
 
 @pytest.fixture
@@ -41,6 +41,33 @@ def completed_job(tmp_path, monkeypatch):
 @pytest.fixture
 def review_api(completed_job):
     return TestClient(main.app), f"/api/pipeline/{completed_job.job_id}"
+
+
+def test_proposed_correction_preserves_printed_value_and_blocks_release(review_api, completed_job):
+    client, url = review_api
+    memo = review.get_memo(completed_job)
+    memo.strict_financial_validation = True
+    section = memo.sections[0]
+    section.content = "Revenue was $5 million in 2024."
+    section.citations = [Citation(doc="document.pdf", page=1)]
+    section.financial_evidence = [FinancialEvidence(
+        metric_name="Revenue", value="$5 million", fiscal_year="2024", doc_name="document.pdf",
+        page_number=1, source_quote=section.content, currency="$", scale=1_000_000,
+        source=FinancialSource(chunk_id="source", period_label="2024", bbox=(10, 10, 20, 20)),
+        observation_id="revenue-2024", validation_status="verified",
+    )]
+    review.set_memo(completed_job, memo)
+    endpoint = f"{url}/financial-evidence/revenue-2024"
+    correction = client.patch(endpoint, json={"action": "correct", "value": "$6M", "reason": "Check the amount."})
+    assert correction.status_code == 200
+    assert correction.json()["financial_blockers"] == {section.title: [section.content]}
+    assert client.post(f"{url}/export").status_code == 403
+    updated = review.get_memo(completed_job)
+    assert updated.sections[0].financial_evidence[0].value == "$5 million"
+    assert updated.financial_review_history[-1]["proposed_value"] == "$6M"
+    restored = client.patch(endpoint, json={"action": "restore", "reason": "The PDF shows $5M."})
+    assert restored.json()["export_allowed"] is True
+    assert client.post(f"{url}/export").status_code == 200
 
 
 def test_narrative_edit_blocks_export_and_reextracts_claims(review_api, monkeypatch):
