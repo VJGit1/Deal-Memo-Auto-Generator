@@ -1,0 +1,129 @@
+{
+  "source": "sample_CIM.pdf",
+  "sha256": "3dc06faf49f32d875778171fea0b03894997ad30efb07c8e3a6888f235986ea0",
+  "currency": "$",
+  "scale": 1000000,
+  "metric_aliases": {
+    "net revenue": ["revenue", "revenues", "consolidated net revenue"]
+  },
+  "cases": [
+    {
+      "id": "property-summary",
+      "kind": "table",
+      "pages": [5],
+      "region": [90, 475, 543, 595],
+      "periods": [{"label": "2006E", "status": "estimated", "basis": "pro forma"}],
+      "series": [
+        {"entity": "Stratosphere", "metric": "Net revenue", "amounts": ["197.6"]},
+        {"entity": "Arizona Charlie’s Decatur", "metric": "Net revenue", "amounts": ["82.5"]},
+        {"entity": "Arizona Charlie’s Boulder", "metric": "Net revenue", "amounts": ["48.0"]},
+        {"entity": "Aquarius", "metric": "Net revenue", "amounts": ["101.6"]},
+        {"entity": "Total", "metric": "Net revenue", "amounts": ["429.7"]},
+        {"entity": "Stratosphere", "metric": "EBITDA", "amounts": ["42.3"]},
+        {"entity": "Arizona Charlie’s Decatur", "metric": "EBITDA", "amounts": ["29.1"]},
+        {"entity": "Arizona Charlie’s Boulder", "metric": "EBITDA", "amounts": ["11.0"]},
+        {"entity": "Aquarius", "metric": "EBITDA", "amounts": ["9.0"]},
+        {"entity": "Total", "metric": "EBITDA", "amounts": ["91.5"]}
+      ]
+    },
+    {
+      "id": "cash-flow",
+      "kind": "table",
+      "pages": [49],
+      "region": [104, 140, 531, 669],
+      "periods": [
+        {"label": "2002", "status": "historical"},
+        {"label": "2003", "status": "historical"},
+        {"label": "2004", "status": "historical"},
+        {"label": "2005", "status": "historical"},
+        {"label": "2006E", "status": "estimated"}
+      ],
+      "series": [
+        {"metric": "Net income", "amounts": ["0.9", "20.7", "20.9", "32.0", "25.6"]},
+        {"metric": "Depreciation and amortization", "amounts": ["20.2", "20.2", "23.5", "23.3", "28.6"]},
+        {"metric": "Net Cash Provided By Operating Activities", "amounts": ["30.2", "47.8", "54.6", "62.3", "63.5"]},
+        {"metric": "Net Cash Used in Investing Activities", "amounts": ["-24.1", "-30.4", "-9.1", "-28.7", "-156.0"]},
+        {"metric": "Net Cash Provided By (Used In) Financing Activities", "amounts": ["4.6", "0.5", "-47.6", "-0.5", "39.1"]},
+        {"metric": "Cash And Cash Equivalents—End of Period", "amounts": ["59.3", "77.3", "75.2", "108.3", "54.9"]},
+        {"metric": "Sale of marketable securities", "amounts": [null, null, "4.2", null, null]},
+        {"metric": "Proceeds from notes payable", "amounts": [null, null, "215.0", null, null]},
+        {"metric": "Acq. of Flamingo Laughlin, net of cash acquired", "amounts": [null, null, null, null, "-109.4"]}
+      ]
+    },
+    {
+      "id": "historical-revenue-bars",
+      "kind": "chart",
+      "pages": [6],
+      "region": [90, 188, 312, 344],
+      "periods": [
+        {"label": "2001", "status": "historical"}, {"label": "2002", "status": "historical"},
+        {"label": "2003", "status": "historical"}, {"label": "2004", "status": "historical"},
+        {"label": "2005", "status": "historical"}
+      ],
+      "series": [{
+        "metric": "Net revenue",
+        "amounts": ["242.5", "250.0", "262.8", "300.0", "328.0"],
+        "value_points": [[135.6, 264.1], [167.6, 262.4], [199.4, 259.7], [233.0, 251.5], [263.3, 245.5]]
+      }]
+    },
+    {
+      "id": "historical-ebitda-bars",
+      "kind": "chart",
+      "pages": [6],
+      "region": [325, 188, 560, 345],
+      "periods": [
+        {"label": "2001", "status": "historical"}, {"label": "2002", "status": "historical"},
+        {"label": "2003", "status": "historical"}, {"label": "2004", "status": "historical"},
+        {"label": "2005", "status": "historical"}
+      ],
+      "series": [{
+        "metric": "EBITDA",
+        "amounts": ["28.1", "31.3", "44.1", "72.4", "89.4"],
+        "value_points": [[378.1, 289.9], [409.4, 285.1], [439.3, 272.4], [472.3, 241.7], [505.2, 222.7]]
+      }]
+    },
+    {
+      "id": "projected-revenue-bars",
+      "kind": "chart",
+      "pages": [6],
+      "region": [90, 495, 312, 654],
+      "periods": [
+        {"label": "2006E", "status": "estimated", "basis": "pro forma"},
+        {"label": "2007E", "status": "estimated"},
+        {"label": "2008E", "status": "estimated"}
+      ],
+      "series": [{
+        "metric": "Net revenue",
+        "amounts": ["429.7", "450.9", "472.8"],
+        "value_points": [[149.3, 564.5], [202.0, 560.0], [253.4, 557.8]]
+      }]
+    },
+    {
+      "id": "projected-ebitda-bars",
+      "kind": "chart",
+      "pages": [6],
+      "region": [325, 495, 560, 654],
+      "periods": [
+        {"label": "2006E", "status": "estimated", "basis": "pro forma"},
+        {"label": "2007E", "status": "estimated"},
+        {"label": "2008E", "status": "estimated"}
+      ],
+      "series": [{
+        "metric": "EBITDA",
+        "amounts": ["91.5", "106.5", "112.9"],
+        "value_points": [[388.6, 564.9], [441.3, 552.9], [492.7, 549.4]]
+      }]
+    },
+    {
+      "id": "prose-endpoints",
+      "kind": "prose",
+      "pages": [6, 46],
+      "region": [91, 134, 543, 176],
+      "periods": [{"label": "2001"}, {"label": "2005"}],
+      "series": [
+        {"metric": "Net revenue", "amounts": ["242.5", "328.0"]},
+        {"metric": "EBITDA", "amounts": ["28.1", "89.4"]}
+      ]
+    }
+  ]
+}

@@ -13,7 +13,7 @@ import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import unquote
 
 from fastapi import APIRouter, HTTPException
@@ -22,6 +22,9 @@ from pydantic import BaseModel, Field
 
 from dmag.config import CONFIDENCE_THRESHOLD, TEMPLATE_PATH
 from dmag.exporter import Exporter
+from dmag.financial import Reconciler
+from dmag.financial_gate import financial_blockers, financial_status
+from dmag.financial_source import exact_normalized_value
 from dmag.grounding import GroundingService
 from dmag.pipeline import _aggregate_supported_claim_rate
 from dmag.schema import MemoOutput, MemoSection
@@ -54,6 +57,16 @@ class SectionApproval(BaseModel):
 
 class ApproveRequest(BaseModel):
     approvals: list[SectionApproval]
+
+
+class FinancialAcknowledgment(BaseModel):
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+class FinancialEvidenceEdit(BaseModel):
+    action: Literal["correct", "reject", "restore"]
+    reason: str = Field(min_length=1, max_length=1000)
+    value: str | None = Field(default=None, max_length=100)
 
 
 # --- Job / memo helpers (Redis result is a dict) ---
@@ -176,12 +189,54 @@ def pending_review_titles(job: JobRecord, state: dict[str, Any] | None = None) -
     return pending
 
 
+def financial_acknowledged(job: JobRecord, state: dict[str, Any], status: dict[str, Any] | None = None) -> bool:
+    """True when open financial items are absent or a reviewer acknowledged this exact set."""
+    status = status or financial_status(get_memo(job))
+    if not status["open_items"]:
+        return True
+    ack = state.get("financial_acknowledgment") or {}
+    return bool(ack.get("reason")) and ack.get("signature") == status["signature"]
+
+
+def export_blockers(job: JobRecord, state: dict[str, Any] | None = None) -> list[str]:
+    """Plain-language reasons export is blocked; empty when export is allowed."""
+    state = state if state is not None else load_review_state(job)
+    memo = get_memo(job)
+    status = financial_status(memo)
+    reasons = []
+    unsupported = financial_blockers(memo)
+    if unsupported:
+        reasons.append(
+            f"Financial statements without verified evidence in {', '.join(unsupported)}."
+        )
+    if not financial_acknowledged(job, state, status):
+        reasons.append(
+            f"{status['open_items']} unresolved financial item(s). Resolve them or acknowledge them with a reason."
+        )
+    pending = pending_review_titles(job, state)
+    if pending:
+        reasons.append(f"Low-confidence sections need approval: {', '.join(pending)}.")
+    return reasons
+
+
 def export_allowed(job: JobRecord, state: dict[str, Any] | None = None) -> bool:
-    return len(pending_review_titles(job, state)) == 0
+    return not export_blockers(job, state)
 
 
 def assert_export_allowed(job: JobRecord, state: dict[str, Any] | None = None) -> dict[str, Any]:
     state = state or load_review_state(job)
+    memo = get_memo(job)
+    financial = financial_blockers(memo)
+    if financial:
+        raise HTTPException(status_code=403, detail={
+            "message": "Export blocked by financial statements that lack verified evidence.",
+            "pending_sections": list(financial),
+        })
+    if not financial_acknowledged(job, state):
+        raise HTTPException(status_code=403, detail={
+            "message": "Export blocked until unresolved financial items are resolved or acknowledged with a reason.",
+            "pending_sections": [],
+        })
     pending = pending_review_titles(job, state)
     if pending:
         raise HTTPException(
@@ -196,11 +251,22 @@ def assert_export_allowed(job: JobRecord, state: dict[str, Any] | None = None) -
 
 def review_payload(job: JobRecord, state: dict[str, Any] | None = None) -> dict[str, Any]:
     state = state or load_review_state(job)
+    memo = get_memo(job)
     pending = pending_review_titles(job, state)
+    financial = financial_blockers(memo)
+    summary = financial_status(memo)
+    blockers = export_blockers(job, state)
     return {
         "review_state": state,
         "pending_sections": pending,
-        "export_allowed": len(pending) == 0,
+        "export_allowed": not blockers,
+        "export_blockers": blockers,
+        "financial_blockers": financial,
+        "financial_summary": {
+            **summary,
+            "acknowledged": bool(summary["open_items"]) and financial_acknowledged(job, state, summary),
+            "acknowledgment": state.get("financial_acknowledgment"),
+        },
         "export_version": state.get("export_version", 0),
         "confidence_threshold": CONFIDENCE_THRESHOLD,
     }
@@ -234,7 +300,9 @@ def _template_for(job: JobRecord) -> Path:
 
 
 def _gemini_client():
-    key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    from dmag.gemini_client import gemini_api_key
+
+    key = gemini_api_key()
     if not key:
         raise HTTPException(status_code=500, detail="GEMINI_API_KEY not set")
     return genai.Client(api_key=key)
@@ -247,6 +315,44 @@ def _gemini_client():
 async def get_review(job_id: str) -> dict[str, Any]:
     job = _require_job(job_id)
     state = load_review_state(job)
+    save_review_state(job, state)
+    return review_payload(job, state)
+
+
+@router.patch("/{job_id}/financial-evidence/{observation_id}")
+async def edit_financial_evidence(job_id: str, observation_id: str, body: FinancialEvidenceEdit):
+    job = _require_job(job_id)
+    memo = get_memo(job)
+    reason = body.reason.strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="Explain the evidence correction.")
+    evidence = [figure for section in memo.sections for figure in section.financial_evidence]
+    figure = next((item for item in evidence if item.observation_id == observation_id), None)
+    if figure is None:
+        raise HTTPException(status_code=404, detail="Financial observation not found")
+    if body.action == "correct" and not (body.value and body.value.strip()):
+        raise HTTPException(status_code=400, detail="Enter the proposed figure.")
+    old_status = figure.validation_status
+    if body.action == "correct":
+        # Retain the exact printed value. A materially different proposed value
+        # must acquire an independent source anchor before it can be exported.
+        proposed = exact_normalized_value(body.value, figure.scale)
+        original = exact_normalized_value(str(figure.value), figure.scale)
+        figure.validation_status = "verified" if proposed is not None and proposed == original else "unresolved"
+    else:
+        figure.validation_status = "rejected" if body.action == "reject" else "verified"
+    memo.financial_review_history.append({
+        "observation_id": observation_id, "action": body.action, "previous_status": old_status,
+        "status": figure.validation_status, "proposed_value": body.value, "reason": reason, "reviewed_at": _utc_now(),
+        "previous_reconciliation_flags": list(memo.flags),
+    })
+    reconciler = Reconciler()
+    _, memo.flags = reconciler.reconcile(evidence)
+    memo.financial_comparison_pairs = reconciler.comparable_pairs
+    state = load_review_state(job)
+    for title in state["sections"]:
+        state["sections"][title].update(_default_section_state())
+    _persist_memo(job, memo)
     save_review_state(job, state)
     return review_payload(job, state)
 
@@ -367,6 +473,29 @@ async def approve_sections(job_id: str, body: ApproveRequest) -> dict[str, Any]:
     return review_payload(job, state)
 
 
+@router.post("/{job_id}/acknowledge-financial")
+async def acknowledge_financial(job_id: str, body: FinancialAcknowledgment) -> dict[str, Any]:
+    """Record that a reviewer accepts the current set of unresolved financial items.
+
+    The acknowledgment is tied to the exact counts, so any later change to the
+    financial evidence invalidates it.
+    """
+    job = _require_job(job_id)
+    reason = body.reason.strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="Explain why the unresolved items are acceptable.")
+    status = financial_status(get_memo(job))
+    if not status["open_items"]:
+        raise HTTPException(status_code=400, detail="There are no unresolved financial items.")
+    state = load_review_state(job)
+    state["financial_acknowledgment"] = {
+        "reason": reason, "signature": status["signature"],
+        "open_items": status["open_items"], "acknowledged_at": _utc_now(),
+    }
+    save_review_state(job, state)
+    return review_payload(job, state)
+
+
 @router.post("/{job_id}/export")
 async def export_versioned(job_id: str) -> dict[str, Any]:
     """Produce next versioned export when the approval gate is clear."""
@@ -419,6 +548,8 @@ def resolve_download_path(job: JobRecord, kind: str, version: int | None = None)
 
     out = Path(job.output_dir)
     ver = version if version is not None else int(state.get("export_version", 0) or 0)
+    if ver == 0 and get_memo(job).strict_financial_validation:
+        raise HTTPException(status_code=404, detail="Create a versioned export first.")
 
     if version is not None or ver > 0:
         if ver < 1 or ver > int(state["export_version"]):

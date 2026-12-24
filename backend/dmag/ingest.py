@@ -1,36 +1,46 @@
 """Parse diligence documents and record which source units were readable."""
 
 import csv
+from hashlib import file_digest
 import re
+from bisect import bisect_right
 from collections.abc import Iterable
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pdfplumber
 from docx import Document
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 
-from .config import RAW_DIR
+from .config import LOCAL_FINANCIAL_EXTRACTION, RAW_DIR
+from .financial_cache import cache_key
 from .models import DocChunk, SourceCell
-from .schema import DocumentCoverage
+from .pdf_ocr import raster_regions, recognize_region
+from .schema import DocumentCoverage, FinancialReviewItem
 
 _BLOCK_SIZE = 7_000
 _PERIOD_HEADER = re.compile(r"\b(?:FY\s*)?(?:19|20)\d{2}\b", re.I)
 _TABLE_PERIOD = re.compile(r"(?:FY\s*)?(?:19|20)\d{2}[AEFP]?(?:\s*(?:\(\d+\)|\[\d+\]))?", re.I)
 _TABLE_UNIT = re.compile(r"\bin\s+(?:thousands|millions|billions)\b", re.I)
 _TABLE_FOOTNOTE = re.compile(r"^\s*(?:\(\d+\)|\[\d+\])")
+_ANNUAL_HEADING = re.compile(r"^years?\s+ended\s+[a-z]+\s+\d{1,2},?$", re.I)
+_STATEMENT_AMOUNT = re.compile(r"\(?\s*[+−-]?\s*[$€£¥]?\s*\d[\d,]*(?:\.\d+)?\s*\)?")
 
 
 class Ingestor:
-    def __init__(self, raw_dir: Path | None = None):
+    def __init__(self, raw_dir: Path | None = None, *, local_finance: bool = LOCAL_FINANCIAL_EXTRACTION):
         self.raw_dir = RAW_DIR if raw_dir is None else raw_dir
         self.coverage: list[DocumentCoverage] = []
+        self.financial_review: list[FinancialReviewItem] = []
+        self.local_finance = local_finance
 
     def ingest(self) -> list[DocChunk]:
         """Read every supported source and keep a coverage record even on failure."""
         self.raw_dir.mkdir(parents=True, exist_ok=True)
         self.coverage.clear()
+        self.financial_review.clear()
         chunks = []
         readers = {
             ".pdf": ("page", self._parse_pdf),
@@ -62,6 +72,8 @@ class Ingestor:
             chunks.extend(parsed)
 
         if not chunks:
+            if self.local_finance and self.financial_review:
+                return [DocChunk("No readable source text. Inspect the unresolved regions.", "DMAG", 1, "unreadable-source")]
             if not self.coverage:
                 raise FileNotFoundError(
                     f"No documents in {self.raw_dir}. Add PDF, CSV, xlsx, docx, or txt."
@@ -70,14 +82,53 @@ class Ingestor:
             raise ValueError(f"No readable text or table data in: {names}.")
         return chunks
 
-    def _parse_pdf(self, path: Path, coverage: DocumentCoverage | None = None) -> list[DocChunk]:
+    def _parse_pdf(self, path: Path, coverage: DocumentCoverage | None = None, *, page_numbers=None) -> list[DocChunk]:
         chunks = []
         coverage = coverage or DocumentCoverage(document=path.name, unit="page")
+        digest = None
+        budget = 12
+        if self.local_finance:
+            with path.open("rb") as stream:
+                digest = file_digest(stream, "sha256").hexdigest()
         with pdfplumber.open(path) as pdf:
-            coverage.available = [str(i) for i in range(1, len(pdf.pages) + 1)]
-            for page_number, page in enumerate(pdf.pages, 1):
+            selected = range(1, len(pdf.pages) + 1) if page_numbers is None else page_numbers
+            coverage.available = [str(i) for i in selected]
+            for page_number in selected:
+                page = pdf.pages[page_number - 1]
                 try:
-                    parsed = _pdf_page(path.name, page_number, page, coverage)
+                    lines = page.extract_text_lines(return_chars=False) if digest else None
+                    parsed = _pdf_page(path.name, page_number, page, coverage, lines=lines)
+                    if digest is not None:
+                        for index, box in enumerate(raster_regions(page, lines), 1):
+                            if budget == 0:
+                                self._region_issue(path.name, digest, page_number, box, "raster",
+                                                   "Local OCR region budget reached.")
+                                continue
+                            budget -= 1
+                            recognized = recognize_region(page, box, digest, page_number)
+                            if not recognized or not recognized["lines"]:
+                                self._region_issue(path.name, digest, page_number, box, "raster",
+                                                   "Local OCR was unavailable or could not read this region reliably.")
+                                continue
+                            ocr_lines = recognized["lines"]
+                            key = f"{path.name}_p{page_number}_ocr{index}"
+                            table, used = _annual_pdf_statement(
+                                path.name, key, page_number,
+                                SimpleNamespace(extract_words=lambda: recognized["words"]), ocr_lines,
+                            )
+                            recognized_chunks = table + _text_chunks(
+                                path.name, key, ["" if n in used else line["text"] for n, line in enumerate(ocr_lines)],
+                                page=page_number,
+                                boxes=[(line["x0"], line["top"], line["x1"], line["bottom"]) for line in ocr_lines],
+                            )
+                            for chunk in recognized_chunks:
+                                chunk.extraction_method = "tesseract"
+                            parsed.extend(recognized_chunks)
+                            if not table:
+                                self._region_issue(path.name, digest, page_number, box, "raster",
+                                                   "OCR read text here, but did not verify a table or chart layout.")
+                        for chunk in parsed:
+                            chunk.document_digest = digest
                 except Exception as exc:
                     coverage.warnings.append(
                         f"PDF page {page_number} could not be read ({type(exc).__name__})."
@@ -88,8 +139,17 @@ class Ingestor:
                 (coverage.read if parsed else coverage.unreadable).append(str(page_number))
                 chunks.extend(parsed)
         if coverage.unreadable:
-            coverage.warnings.append("Unreadable pages may be blank, scanned, or image-only. OCR is unavailable.")
+            coverage.warnings.append(
+                "Unreadable pages may be blank, scanned, or image-only."
+                if self.local_finance else "Unreadable pages may be blank, scanned, or image-only. OCR is unavailable."
+            )
         return chunks
+
+    def _region_issue(self, document, digest, page, box, kind, reason) -> None:
+        self.financial_review.append(FinancialReviewItem(
+            document=document, page=page, bbox=box, kind=kind, reason=reason,
+            region_id=cache_key("review-region", digest, page, box, kind)[:24],
+        ))
 
     def _parse_csv(self, path: Path, coverage: DocumentCoverage | None = None) -> list[DocChunk]:
         with path.open(encoding="utf-8-sig", newline="") as handle:
@@ -163,22 +223,25 @@ def _record_document(coverage: DocumentCoverage | None, name: str, chunks: list[
         (coverage.read if chunks else coverage.unreadable).append(name)
 
 
-def _pdf_page(name: str, number: int, page, coverage: DocumentCoverage) -> list[DocChunk]:
-    lines = page.extract_text_lines(return_chars=False)
+def _pdf_page(name: str, number: int, page, coverage: DocumentCoverage, *, lines=None) -> list[DocChunk]:
+    if lines is None:
+        lines = page.extract_text_lines(return_chars=False)
     key = f"{name}_p{number}"
-    chunks = _text_chunks(
-        name, key, [line["text"] for line in lines], page=number,
-        boxes=[(line["x0"], line["top"], line["x1"], line["bottom"]) for line in lines],
-    )
+    extracted = []
+    table_lines: set[int] = set()
     try:
         tables = page.find_tables()
-        if not tables and len(set(_PERIOD_HEADER.findall(" ".join(line["text"] for line in lines)))) >= 2:
+        if not tables:
+            extracted, table_lines = _annual_pdf_statement(name, key, number, page, lines)
+        if (
+            not tables and not extracted
+            and len(set(_PERIOD_HEADER.findall(" ".join(line["text"] for line in lines)))) >= 2
+        ):
             # Whitespace-aligned statements often lack ruling lines.
             tables = page.find_tables({
                 "vertical_strategy": "text", "horizontal_strategy": "text",
                 "min_words_vertical": 3,
             })
-        extracted = []
         for index, table in enumerate(tables, 1):
             matrix = table.extract()
             if not matrix or max(map(len, matrix)) < 2:
@@ -211,10 +274,94 @@ def _pdf_page(name: str, number: int, page, coverage: DocumentCoverage) -> list[
                 name, f"{key}_t{index}", rows, page=number,
                 context="\n".join(dict.fromkeys(above[-5:] + contextual + below[:4])),
             ))
-        chunks.extend(extracted)
     except Exception as exc:
         coverage.warnings.append(f"Table parsing failed on PDF page {number} ({type(exc).__name__}).")
-    return chunks
+    chunks = _text_chunks(
+        name, key, ["" if index in table_lines else line["text"] for index, line in enumerate(lines)], page=number,
+        boxes=[(line["x0"], line["top"], line["x1"], line["bottom"]) for line in lines],
+    )
+    return chunks + extracted
+
+
+def _annual_pdf_statement(
+    name: str, key: str, number: int, page, lines: list[dict],
+) -> tuple[list[DocChunk], set[int]]:
+    """Recover a borderless annual statement from its printed year-column positions."""
+    for index, line in enumerate(lines[1:], 1):
+        if not _ANNUAL_HEADING.fullmatch(lines[index - 1]["text"].strip()):
+            continue
+        periods = line["text"].split()
+        if len(periods) < 3 or not all(_TABLE_PERIOD.fullmatch(period) for period in periods):
+            continue
+        words = page.extract_words()
+
+        def on_line(line: dict) -> list[dict]:
+            return [word for word in words if line["top"] <= (word["top"] + word["bottom"]) / 2 <= line["bottom"]]
+
+        def cell(words: list[dict]) -> SourceCell:
+            if not words:
+                return SourceCell("")
+            return SourceCell(" ".join(word["text"] for word in words), bbox=(
+                min(word["x0"] for word in words), min(word["top"] for word in words),
+                max(word["x1"] for word in words), max(word["bottom"] for word in words),
+            ))
+
+        header = on_line(line)
+        if [word["text"] for word in header] != periods:
+            continue
+        centers = [(word["x0"] + word["x1"]) / 2 for word in header]
+        if any(right - left < 15 for left, right in zip(centers, centers[1:])):
+            continue
+        boundaries = [centers[0] - (centers[1] - centers[0]) / 2]
+        boundaries.extend((left + right) / 2 for left, right in zip(centers, centers[1:]))
+        right_edge = centers[-1] + (centers[-1] - centers[-2]) / 2
+        rows = [(SourceCell(""), *(cell([word]) for word in header))]
+        covered = {index}
+        end = index
+        for row_index in range(index + 1, len(lines)):
+            row_line = lines[row_index]
+            if row_line["top"] - lines[row_index - 1]["bottom"] > 30:
+                break
+            if _TABLE_FOOTNOTE.match(row_line["text"]):
+                break
+            columns: list[list[dict]] = [[] for _ in range(len(periods) + 1)]
+            for word in on_line(row_line):
+                center = (word["x0"] + word["x1"]) / 2
+                if center > right_edge:
+                    break
+                column = bisect_right(boundaries, center)
+                columns[column].append(word)
+            else:
+                cells = tuple(cell(column) for column in columns)
+                if not cells[0].text or not re.search(r"[a-z]", cells[0].text, re.I):
+                    continue
+                amounts = [bool(_STATEMENT_AMOUNT.fullmatch(c.text)) for c in cells[1:]]
+                # A row with one value is still a financial row if all of
+                # the other year columns have visibly printed dash marks.
+                missing = {"-", "–", "—", "�"}
+                sparse = sum(amounts) == 1 and all(
+                    is_amount or c.text in missing for is_amount, c in zip(amounts, cells[1:])
+                )
+                if (sum(amounts) >= 2 or sparse) and all(
+                    is_amount or c.text in missing | {""}
+                    for is_amount, c in zip(amounts, cells[1:])
+                ):
+                    rows.append(cells)
+                    covered.add(row_index)
+                    end = row_index
+        if len(rows) >= 3:
+            context = "\n".join(
+                source_line["text"] for source_line in lines[max(0, index - 5):index]
+            )
+            footnotes = [
+                source_line["text"] for source_line in lines[end + 1:]
+                if _TABLE_FOOTNOTE.match(source_line["text"])
+            ]
+            return _table_chunks(
+                name, f"{key}_annual", rows, page=number, context="\n".join([context, *footnotes]),
+                annual_statement=True,
+            ), covered
+    return [], set()
 
 
 def _excel_text(cell) -> str:
@@ -259,13 +406,13 @@ def _text_chunks(
 
 def _table_chunks(
     name: str, key: str, rows: Iterable[tuple[SourceCell, ...]], *,
-    page: int = 1, sheet: str | None = None, context: str = "",
+    page: int = 1, sheet: str | None = None, context: str = "", annual_statement: bool = False,
 ) -> list[DocChunk]:
     def make(part: int, block: list[tuple[SourceCell, ...]]) -> DocChunk:
         return DocChunk(
             "\n".join(" | ".join(cell.text for cell in row) for row in block),
             name, page, f"{key}_rows{part}", is_table=True,
-            rows=tuple(block), sheet=sheet, context=context,
+            rows=tuple(block), sheet=sheet, context=context, annual_statement=annual_statement,
         )
 
     chunks = []

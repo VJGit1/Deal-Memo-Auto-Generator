@@ -1,6 +1,6 @@
 # DMAG — Deal Memo Auto Generator
 
-> **An institutional-grade agentic pipeline turning unstructured due diligence packets into fully-cited, verifiable Private Equity investment memos.**
+> **A due diligence prototype that drafts investment memos and links evidence to uploaded source documents.**
 
 [![Python](https://img.shields.io/badge/python-3.11+-3776AB.svg?logo=python&logoColor=white)](backend/pyproject.toml)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.110+-009688.svg?logo=fastapi&logoColor=white)](backend/api/)
@@ -8,13 +8,9 @@
 [![Vite](https://img.shields.io/badge/vite-5.4+-646cff.svg?logo=vite&logoColor=white)](frontend/)
 [![Queue](https://img.shields.io/badge/queue-Redis%20%7C%20RQ-red.svg?logo=redis&logoColor=white)](backend/api/worker.py)
 [![Model](https://img.shields.io/badge/model-Gemini%20Flash-4285F4.svg?logo=google&logoColor=white)](backend/dmag/gemini_client.py)
-[![Tests](https://img.shields.io/badge/tests-59%20passed-success.svg)](backend/tests/)
-[![Evals](https://img.shields.io/badge/evals-100%25%20gold--deal-brightgreen.svg)](backend/evals/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-DMAG automates the labor-intensive due diligence synthesis process for Private Equity and Venture Capital investment professionals. It ingests messy diligence packets (Confidential Information Memorandums, historical P&L workbooks, tax returns, and management notes), cross-references factual assertions, identifies cross-document financial discrepancies, and compiles an auditable 6-section investment memo with an end-to-end citation audit trail.
-
-**DMAG strictly extracts, cross-checks, and grounds facts directly from uploaded source materials; it does *not* provide buy/sell recommendations or subjective risk ratings.**
+DMAG parses diligence PDFs, spreadsheets, and notes, drafts a six-section memo, and presents claims and financial figures for source review. Cross-document checks run when the job has comparable figures from multiple sources. Reviewers can inspect citations before exporting the memo.
 
 ---
 
@@ -42,7 +38,7 @@ DMAG automates the labor-intensive due diligence synthesis process for Private E
 
 ## AI Engineering Architecture
 
-See [`docs/DEMO.md`](docs/DEMO.md) and [`docs/INTERVIEW.md`](docs/INTERVIEW.md) for architectural teardowns and interview narratives.
+See [`docs/DEMO.md`](docs/DEMO.md) for a walkthrough of the architecture.
 
 ```mermaid
 flowchart TD
@@ -121,61 +117,44 @@ DMAG maps extracted evidence into the standard institutional Private Equity inve
 ## Quickstart
 
 ### Prerequisites
-* Python $\ge 3.11$
-* Node.js $\ge 18$
-* Docker Desktop (for Redis)
-* Google Gemini API Key in `.env` at repository root:
-  ```bash
-  GEMINI_API_KEY=AIzaSy...
-  ```
+* Python 3.11 or newer
+* Node.js 18 or newer
+* Docker Desktop, to run Redis (any Redis reachable at `REDIS_URL` also works)
+* A Google Gemini API key ([get one](https://aistudio.google.com/apikey))
+* Optional: [Tesseract OCR](https://github.com/tesseract-ocr/tesseract), only for scanned PDFs in local extraction mode
 
----
-
-### Option A: 1-Click Launch on Windows (Recommended)
-
-Run the included PowerShell launcher from the repository root:
-```powershell
-.\run_demo.ps1
-```
-This orchestrates the entire stack automatically:
-1. Starts/verifies the Redis container via Docker Compose (`localhost:6379`).
-2. Starts the cross-platform background worker (`rq.SimpleWorker`).
-3. Launches the FastAPI backend with hot-reload (`http://localhost:8000`).
-4. Starts the Vite frontend dev server (`http://localhost:5173`).
-5. Handles clean teardown of all subprocesses upon `Ctrl+C`.
-
----
-
-### Option B: Manual Multi-Terminal Startup
+### Install and run (Windows, macOS, Linux)
 
 ```bash
-# 1. Start Redis
-docker compose up -d
-
-# 2. Set up and activate Python virtual environment
-cd backend
-python -m venv .venv
-# Windows: .venv\Scripts\activate
-# macOS/Linux: source .venv/bin/activate
-pip install -e ".[dev]"
-
-# 3. Start Background Worker (Terminal 1)
-# Windows:
-python -m api.worker
-# macOS/Linux:
-rq worker dmag --url redis://localhost:6379/0
-
-# 4. Start FastAPI Gateway (Terminal 2)
-uvicorn api.main:app --reload --port 8000
-
-# 5. Start React Console (Terminal 3)
-cd ../frontend
-npm install
-npm run dev
+git clone <this repository> && cd DMAG
+python scripts/setup.py      # creates ./venv, installs backend + frontend, creates .env
+# edit .env and set GEMINI_API_KEY
+python scripts/start.py      # Redis (Docker), worker, API, frontend; Ctrl+C stops all
 ```
 
-Open the operator console at **`http://localhost:5173`**.  
-Verify backend health: `GET http://localhost:8000/api/health`.
+`setup.py` reports anything missing. `start.py` checks the API key, frontend dependencies and Redis before launching, and prints what to fix if one is missing. Open the URL Vite prints (normally `http://localhost:5173`). `GET http://localhost:8000/api/health` shows Redis and API-key status.
+
+On Windows, `.\run_demo.ps1` still works as an alternative launcher.
+
+### Manual startup
+
+```bash
+docker compose up -d                       # 1. Redis
+cd backend
+python -m venv ../venv                     # 2. backend (activate the venv first)
+pip install -e ".[dev]"                    #    same as: pip install -r requirements.txt
+python -m api.worker                       # 3. worker, terminal 1 (uses the right worker class per OS)
+uvicorn api.main:app --reload --port 8000  # 4. API, terminal 2
+cd ../frontend && npm install && npm run dev   # 5. frontend, terminal 3
+```
+
+### Troubleshooting
+| Symptom | Fix |
+| --- | --- |
+| `GEMINI_API_KEY not set` | Copy `.env.example` to `.env` at the repository root and set the key. |
+| Upload returns "Redis unavailable" | Start Docker Desktop and run `docker compose up -d`, or set `REDIS_URL` to a running Redis. |
+| Job stays queued | The worker is not running. Use `scripts/start.py`, or start `python -m api.worker`. |
+| Scanned PDFs yield no figures | Install Tesseract and set `DMAG_TESSERACT` if it is not on PATH. |
 
 ---
 
@@ -191,10 +170,36 @@ Reads source documents from `backend/data/raw/` and outputs the compiled documen
 
 ---
 
+## DMAG Memo Evidence MCP
+
+Ask an MCP client to find claims marked for review, trace a claim to its source
+quote, or show where conflicting financial figures came from. In live mode, the
+server reads the current result for the job ID you give it from the Review screen.
+The same connection works for every job in your local DMAG app.
+
+From the repository root on Windows, using the repo's `venv` and the Codex CLI:
+
+```powershell
+$dmagPython = (Resolve-Path .\venv\Scripts\python.exe).Path
+& $dmagPython -m pip install -e '.\backend[mcp]'
+codex mcp add dmag-evidence -- $dmagPython -m dmag.mcp_server --api-url http://127.0.0.1:8000
+```
+
+Start DMAG, upload a deal, and copy its Job ID from the Review screen. Open a new
+Codex session and ask, “Use `dmag-evidence` for job `<job-id>` to show the source
+quotes for the flagged figures.” Use another job ID to switch deals. The MCP client
+receives the returned excerpts, so use deals you can share with that client.
+
+To inspect a saved memo while DMAG is stopped, pass its exported JSON path in place
+of `--api-url http://127.0.0.1:8000` when registering the server.
+
+With the MCP and dev extras installed, `python -m pytest tests/eval/test_memo_mcp.py`
+from `backend/` checks the connection against a DMAG export and the live result route.
+
 ## Testing & Evals
 
 ### 1. Pytest Unit & Integration Suite
-Run 59 tests covering schema validation, numeric normalization, cross-document reconciliation, and docx generation:
+Run the tests covering schema validation, numeric normalization, cross-document reconciliation, and docx generation:
 ```bash
 cd backend
 python -m pytest tests/ -q
@@ -248,6 +253,8 @@ RUN_LIVE_EVAL=1 python -m evals.run_eval
 ├── LICENSE                         # MIT License
 ├── Plan.md                         # Phased engineering upgrade roadmap
 ├── README.md                       # Repository documentation & reference
+├── .env.example                    # Copy to .env and add GEMINI_API_KEY
+├── scripts/                        # setup.py and start.py (cross-platform)
 ├── docker-compose.yml              # Local Redis service definition
 ├── run_demo.ps1                    # 1-Click Windows orchestrator (Docker, Worker, API, Vite)
 ├── backend/
@@ -266,9 +273,9 @@ RUN_LIVE_EVAL=1 python -m evals.run_eval
 │   │   ├── agent_loop.py           # Grounded loop (retrieve → draft → verify → repair)
 │   │   ├── grounding.py            # Atomic claim extraction & LLM-as-judge verifier
 │   │   ├── financial.py            # Pydantic financial metric extractor & reconciler
-│   │   ├── reconcile.py            # Numeric tolerance engine & discrepancy flagger
+│   │   ├── normalize.py            # Metric, period and numeric normalization
 │   │   ├── exporter.py             # docxtpl Word renderer & citation appendix builder
-│   │   └── gemini_client.py        # Retries, exponential backoff, & DoH DNS fallback
+│   │   └── gemini_client.py        # Retries, exponential backoff, & optional DNS fallback
 │   ├── evals/
 │   │   ├── run_eval.py             # Offline cassette & live evaluation runner
 │   │   ├── metrics.py              # Support rate, precision, recall, and cost counters
@@ -279,8 +286,7 @@ RUN_LIVE_EVAL=1 python -m evals.run_eval
 │       ├── unit/                   # Schema, normalization, reconciler, and template tests
 │       └── eval/                   # Evaluation fixture smoke tests
 ├── docs/
-│   ├── DEMO.md                     # Step-by-step presentation & architecture guide
-│   └── INTERVIEW.md                # Senior AI Engineer problem narrative & talking points
+│   └── DEMO.md                     # Step-by-step presentation & architecture guide
 └── frontend/
     ├── package.json                # React 18, Vite, TypeScript, Framer Motion
     ├── vite.config.ts              # Vite dev server configuration
@@ -300,7 +306,7 @@ RUN_LIVE_EVAL=1 python -m evals.run_eval
 ### Git Release Tags
 This repository includes semantic release tags marking evaluation and feature milestones:
 * `v1.0.0` — Initial production-shaped release with 6-section institutional template, Redis+RQ, and HITL gate.
-* `grounded-eval-release` — Full eval cassette milestone achieving 100% precision/recall on numeric reconciliation and 75% claim support rate.
+* `grounded-eval-release` — Recorded gold-deal regression fixture for claim support and numeric reconciliation.
 
 To push these tags to GitHub:
 ```bash

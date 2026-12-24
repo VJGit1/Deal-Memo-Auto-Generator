@@ -1,0 +1,177 @@
+{
+  "source": "Completed DMAG job before the borderless annual statement parser fix",
+  "model": "gemini-3.5-flash-lite",
+  "evidence": [
+    {
+      "metric_name": "revenues",
+      "value": "$242.5 million",
+      "fiscal_year": "2001",
+      "page_number": 6,
+      "doc_name": "sample_CIM.pdf",
+      "currency": "$",
+      "scale": 1000000,
+      "unit": null,
+      "basis": null,
+      "reporting_status": null,
+      "bbox": [
+        93.59999999999997,
+        136.23167999999998,
+        536.4321840000002,
+        172.53156
+      ]
+    },
+    {
+      "metric_name": "revenues",
+      "value": "$328.0 million",
+      "fiscal_year": "2005",
+      "page_number": 6,
+      "doc_name": "sample_CIM.pdf",
+      "currency": "$",
+      "scale": 1000000,
+      "unit": null,
+      "basis": null,
+      "reporting_status": null,
+      "bbox": [
+        93.59999999999997,
+        136.23167999999998,
+        536.4321840000002,
+        172.53156
+      ]
+    },
+    {
+      "metric_name": "EBITDA",
+      "value": "$28.1 million",
+      "fiscal_year": "2001",
+      "page_number": 6,
+      "doc_name": "sample_CIM.pdf",
+      "currency": "$",
+      "scale": 1000000,
+      "unit": null,
+      "basis": null,
+      "reporting_status": null,
+      "bbox": [
+        93.59999999999997,
+        136.23167999999998,
+        536.4321840000002,
+        172.53156
+      ]
+    },
+    {
+      "metric_name": "EBITDA",
+      "value": "$89.4 million",
+      "fiscal_year": "2005",
+      "page_number": 6,
+      "doc_name": "sample_CIM.pdf",
+      "currency": "$",
+      "scale": 1000000,
+      "unit": null,
+      "basis": null,
+      "reporting_status": null,
+      "bbox": [
+        93.59999999999997,
+        136.23167999999998,
+        536.4321840000002,
+        172.53156
+      ]
+    },
+    {
+      "metric_name": "revenues",
+      "value": "$242.5 million",
+      "fiscal_year": "2001",
+      "page_number": 46,
+      "doc_name": "sample_CIM.pdf",
+      "currency": "$",
+      "scale": 1000000,
+      "unit": null,
+      "basis": null,
+      "reporting_status": null,
+      "bbox": [
+        93.59999999999997,
+        136.23167999999998,
+        536.4310860000003,
+        172.53156
+      ]
+    },
+    {
+      "metric_name": "revenues",
+      "value": "$328.0 million",
+      "fiscal_year": "2005",
+      "page_number": 46,
+      "doc_name": "sample_CIM.pdf",
+      "currency": "$",
+      "scale": 1000000,
+      "unit": null,
+      "basis": null,
+      "reporting_status": null,
+      "bbox": [
+        93.59999999999997,
+        136.23167999999998,
+        536.4310860000003,
+        172.53156
+      ]
+    },
+    {
+      "metric_name": "EBITDA",
+      "value": "$28.1 million",
+      "fiscal_year": "2001",
+      "page_number": 46,
+      "doc_name": "sample_CIM.pdf",
+      "currency": "$",
+      "scale": 1000000,
+      "unit": null,
+      "basis": null,
+      "reporting_status": null,
+      "bbox": [
+        93.59999999999997,
+        136.23167999999998,
+        536.4310860000003,
+        172.53156
+      ]
+    },
+    {
+      "metric_name": "EBITDA",
+      "value": "$89.4 million",
+      "fiscal_year": "2005",
+      "page_number": 46,
+      "doc_name": "sample_CIM.pdf",
+      "currency": "$",
+      "scale": 1000000,
+      "unit": null,
+      "basis": null,
+      "reporting_status": null,
+      "bbox": [
+        93.59999999999997,
+        136.23167999999998,
+        536.4310860000003,
+        172.53156
+      ]
+    }
+  ],
+  "rejection_reasons": [
+    {
+      "count": 133,
+      "reason": "The passage must unambiguously associate one amount with one period."
+    },
+    {
+      "count": 11,
+      "reason": "The proposed quote could not be uniquely anchored at that source line."
+    },
+    {
+      "count": 6,
+      "reason": "The proposed metric does not match the selected row label."
+    },
+    {
+      "count": 4,
+      "reason": "The proposed quote starts on a different source line."
+    },
+    {
+      "count": 2,
+      "reason": "The selected cell does not contain a financial value."
+    },
+    {
+      "count": 1,
+      "reason": "The quote does not directly associate the proposed period and amount."
+    }
+  ],
+  "page_49_rejections": 118
+}

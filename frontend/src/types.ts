@@ -30,6 +30,13 @@ export interface VerificationSummary {
 
 export interface FinancialEvidence {
   metric_name: string;
+  entity?: string | null;
+  observation_id?: string | null;
+  region_id?: string | null;
+  extraction_method?: string | null;
+  normalized_value?: string | null;
+  validation_status?: "verified" | "unresolved" | "rejected" | null;
+  review_note?: string | null;
   value: string | number;
   fiscal_year: string;
   source_quote: string;
@@ -37,7 +44,7 @@ export interface FinancialEvidence {
   doc_name: string;
   currency?: string | null;
   scale?: number | null;
-  unit?: "percentage" | null;
+  unit?: "percentage" | "per_share" | null;
   basis?: string | null;
   reporting_status?: "historical" | "estimated" | "forecast" | "projected" | null;
   source?: {
@@ -49,6 +56,7 @@ export interface FinancialEvidence {
     row_label: string | null;
     period_label: string;
     reporting_header?: string | null;
+    kind?: "table" | "chart" | "prose" | null;
     context: string;
   } | null;
 }
@@ -69,13 +77,16 @@ export interface FinancialReviewItem {
   sheet: string | null;
   metric: string;
   value: string;
+  fiscal_year?: string;
+  region_id?: string | null;
+  kind?: "table" | "chart" | "raster" | "prose" | null;
   reason: string;
 }
 
 export interface SourcePreview {
   page_id: number;
   highlights: Array<{
-    kind: "value" | "passage" | "row" | "period";
+    kind: "value" | "passage" | "row" | "period" | "region";
     box: [number, number, number, number];
   }>;
 }
@@ -96,6 +107,7 @@ export interface MemoOutput {
   company_name: string;
   document_coverage?: DocumentCoverage[];
   financial_review?: FinancialReviewItem[];
+  financial_comparison_pairs?: number | null;
   sections: MemoSection[];
   flags: string[];
   evidence_appendix: Array<{
@@ -137,7 +149,22 @@ export interface ReviewState {
   updated_at?: string;
 }
 
+export interface FinancialSummary {
+  verified: number;
+  unresolved_figures: number;
+  rejected: number;
+  source_issues: number;
+  open_items: number;
+  signature: string;
+  level: "ok" | "attention" | "none";
+  acknowledged: boolean;
+  acknowledgment?: { reason: string; acknowledged_at: string } | null;
+}
+
 export interface ReviewPayload {
+  financial_summary?: FinancialSummary;
+  export_blockers?: string[];
+  financial_blockers?: Record<string, string[]>;
   review_state: ReviewState;
   pending_sections: string[];
   export_allowed: boolean;
@@ -150,7 +177,10 @@ export interface PipelineResult {
   status: string;
   memo: MemoOutput;
   stats: PipelineStats;
-  source_previews?: Record<number, SourcePreview>;
+  source_previews?: Record<string, SourcePreview>;
+  financial_summary?: FinancialSummary;
+  export_blockers?: string[];
+  financial_blockers?: Record<string, string[]>;
   download_urls: {
     docx: string;
     json: string;

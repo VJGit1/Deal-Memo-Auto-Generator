@@ -10,14 +10,14 @@ from typing import Literal, TypedDict
 
 import pdfplumber
 
-from .schema import FinancialEvidence, MemoOutput
+from .schema import FinancialEvidence, FinancialReviewItem, MemoOutput
 
 logger = logging.getLogger(__name__)
 Box = tuple[float, float, float, float]
 
 
 class SourceHighlight(TypedDict):
-    kind: Literal["value", "passage", "row", "period"]
+    kind: Literal["value", "passage", "row", "period", "region"]
     box: Box
 
 
@@ -74,16 +74,21 @@ def _highlights(page, page_box: Box, figure: FinancialEvidence) -> list[SourceHi
 
 def capture_source_previews(
     raw_dir: Path, memo: MemoOutput, save_page: Callable[[int, bytes], None]
-) -> dict[int, SourcePreview]:
+) -> dict[int | str, SourcePreview]:
     """Capture each cited page once and map every figure to its own marks."""
-    documents: dict[str, dict[int, list[tuple[int, FinancialEvidence]]]] = defaultdict(lambda: defaultdict(list))
-    figures = (figure for section in memo.sections for figure in section.financial_evidence)
+    documents: dict[str, dict[int, list[tuple[int | str, FinancialEvidence | FinancialReviewItem]]]] = defaultdict(lambda: defaultdict(list))
+    figures = [figure for section in memo.sections for figure in section.financial_evidence]
     for index, figure in enumerate(figures):
         name = figure.doc_name
         if Path(name).name == name and Path(name).suffix.lower() == ".pdf":
-            documents[name][figure.page_number].append((index, figure))
+            documents[name][figure.page_number].append((figure.observation_id or index, figure))
+    for issue in memo.financial_review:
+        name = issue.document
+        if issue.region_id and issue.bbox and Path(name).name == name and Path(name).suffix.lower() == ".pdf":
+            documents[name][issue.page].append((issue.region_id, issue))
 
-    previews: dict[int, SourcePreview] = {}
+    previews: dict[int | str, SourcePreview] = {}
+    next_page_id = len(figures)
     for document, pages in documents.items():
         path = raw_dir / document
         if not path.is_file() or path.is_symlink():
@@ -94,7 +99,9 @@ def capture_source_previews(
                     if not 1 <= number <= len(pdf.pages):
                         continue
                     page = pdf.pages[number - 1]
-                    page_id = citations[0][0]
+                    page_id = next((key for key, _ in citations if isinstance(key, int)), next_page_id)
+                    if page_id == next_page_id:
+                        next_page_id += 1
                     try:
                         width = page.cropbox[2] - page.cropbox[0]
                         height = page.cropbox[3] - page.cropbox[1]
@@ -104,7 +111,11 @@ def capture_source_previews(
                             image.original.save(content, format="PNG")
                             save_page(page_id, content.getvalue())
                         for index, figure in citations:
-                            highlights = _highlights(page, image.bbox, figure)
+                            if isinstance(figure, FinancialReviewItem):
+                                box = _relative_box(figure.bbox, image.bbox) if figure.bbox else None
+                                highlights = [{"kind": "region", "box": box}] if box else []
+                            else:
+                                highlights = _highlights(page, image.bbox, figure)
                             previews[index] = {"page_id": page_id, "highlights": highlights}
                     except Exception:
                         logger.warning("Unable to prepare financial source PDF page %d", number, exc_info=True)

@@ -3,7 +3,6 @@
 
 # demo files
 backend/*.egg-info/
-output/
 
 # Cursor-specific ignore (optional but recommended)
 .cursor/
@@ -20,3 +19,9 @@ node_modules/
 frontend/dist/
 .DS_Store
 Vaijayanti_Case_Study.pdf
+# Generated output and build artifacts
+backend/output/*
+!backend/output/.gitkeep
+output/*
+!output/.gitkeep
+*.tsbuildinfo

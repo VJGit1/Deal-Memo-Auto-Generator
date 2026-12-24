@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  acknowledgeFinancial,
   approveSections,
   exportMemo,
   fetchResult,
@@ -33,6 +34,9 @@ function mergeReview(result: PipelineResult, review: ReviewPayload): PipelineRes
     export_allowed: review.export_allowed,
     export_version: review.export_version,
     confidence_threshold: review.confidence_threshold,
+    financial_blockers: review.financial_blockers,
+    financial_summary: review.financial_summary,
+    export_blockers: review.export_blockers,
   };
 }
 
@@ -65,6 +69,7 @@ interface PipelineContextValue {
   saveSection: (title: string, content: string, claims: Claim[]) => Promise<void>;
   reverify: (title: string) => Promise<void>;
   approve: (approvals: SectionApprovalBody[]) => Promise<void>;
+  acknowledgeFinancialItems: (reason: string) => Promise<void>;
   runExport: () => Promise<void>;
   reset: () => void;
 }
@@ -197,6 +202,23 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
     [jobId, result]
   );
 
+  const acknowledgeFinancialItems = useCallback(
+    async (reason: string) => {
+      if (!jobId || !result) return;
+      setBusy(true);
+      setError(null);
+      try {
+        setResult(mergeReview(result, await acknowledgeFinancial(jobId, reason)));
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Acknowledgment failed");
+        throw e;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [jobId, result]
+  );
+
   const runExport = useCallback(async () => {
     if (!jobId || !result) return;
     setBusy(true);
@@ -237,6 +259,7 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
       saveSection,
       reverify,
       approve,
+      acknowledgeFinancialItems,
       runExport,
       reset,
     }),
@@ -254,6 +277,7 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
       saveSection,
       reverify,
       approve,
+      acknowledgeFinancialItems,
       runExport,
       reset,
     ]

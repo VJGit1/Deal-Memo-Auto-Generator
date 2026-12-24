@@ -21,6 +21,10 @@ export function ExportPage() {
   const allowed = result.export_allowed ?? pending.length === 0;
   const version = result.export_version ?? 0;
   const history = result.review_state?.export_history ?? [];
+  const fin = result.financial_summary;
+  const verifiedFigures = fin?.verified ?? memo.sections.reduce((total, section) => total + section.financial_evidence.length, 0);
+  const unverifiedFigures = fin?.open_items ?? memo.financial_review?.length ?? 0;
+  const financialWarning = verifiedFigures === 0 || unverifiedFigures > 0;
 
   const handleExport = async () => {
     setExportMsg(null);
@@ -40,7 +44,11 @@ export function ExportPage() {
         <div className="hitl-banner">
           <strong>Export blocked</strong>
           <br />
-          Approve or override low-confidence sections first: {pending.join(", ")}
+          {(result.export_blockers?.length ?? 0) > 0
+            ? <ul>{result.export_blockers!.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+            : Object.keys(result.financial_blockers ?? {}).length > 0
+            ? `Verify or remove the unsupported financial statements in ${Object.keys(result.financial_blockers ?? {}).join(", ")}.`
+            : `Approve or override low-confidence sections first: ${pending.join(", ")}`}
           <div style={{ marginTop: "0.75rem" }}>
             <button type="button" className="hitl-btn hitl-btn-primary" onClick={() => setPage("review")}>
               Go to Review
@@ -48,10 +56,13 @@ export function ExportPage() {
           </div>
         </div>
       ) : (
-        <div className="hitl-banner hitl-banner-ok">
-          <strong>Ready to export</strong>
+        <div className={`hitl-banner ${financialWarning ? "" : "hitl-banner-ok"}`}>
+          <strong>{financialWarning ? (fin?.acknowledged ? "Cleared for export · unresolved financial items acknowledged" : "Cleared for export · no verified financial figures") : "Ready to export"}</strong>
           <br />
-          {version > 0
+          {financialWarning ? (verifiedFigures === 0
+            ? "The financial evidence table has no source-verified figures."
+            : `${unverifiedFigures} unresolved financial item(s) are excluded from the financial evidence table. Reason recorded: ${fin?.acknowledgment?.reason ?? "none"}.`)
+            : version > 0
             ? `Latest approved package: v${version}. Re-export creates v${version + 1}.`
             : "Create v1 to generate the approved memo package."}
         </div>

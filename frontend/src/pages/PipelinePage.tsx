@@ -37,10 +37,10 @@ export function PipelinePage() {
 
       {result && (
         <>
-          <div style={{ color: "var(--green)", textAlign: "center", fontSize: "1.5rem", margin: "1rem 0" }}>
-            ✓ Pipeline Complete — {result.memo.company_name}
+          <div style={{ color: result.financial_summary?.open_items ? "#f6d286" : "var(--green)", textAlign: "center", fontSize: "1.5rem", margin: "1rem 0" }}>
+            {result.financial_summary?.open_items ? "Pipeline finished with unresolved financial items" : "✓ Pipeline Complete"} — {result.memo.company_name}
           </div>
-          <MetricCards stats={result.stats} />
+          <MetricCards stats={result.stats} financial={result.financial_summary} />
           <div style={{ display: "flex", gap: "1rem", marginTop: "1rem" }}>
             <button className="btn-primary" onClick={() => setPage("review")}>
               Review Memo →

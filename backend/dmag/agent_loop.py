@@ -31,12 +31,17 @@ class AgentLoop:
         "Every factual claim must be traceable to the excerpts via citation_ids. Closed-book."
     )
 
-    def __init__(self, client, chunker, model: str = GEMINI_MODEL, max_rounds: int = MAX_AGENT_ROUNDS):
+    def __init__(
+        self, client, chunker, model: str = GEMINI_MODEL, max_rounds: int = MAX_AGENT_ROUNDS,
+        *, strict_financial: bool = False,
+    ):
         self.client = client
         self.chunker = chunker
         self.model = model
         self.max_rounds = max_rounds
         self.grounding = GroundingService(client, model=model)
+        self.strict_financial = strict_financial
+        self.company_name = ""
 
     def run_section(self, title: str, top_k: int = TOP_K) -> MemoSection:
         """
@@ -114,6 +119,12 @@ class AgentLoop:
             f"[{e.id}] ({e.doc} p.{e.page})\n{e.quote}" for e in evidence
         )
         time.sleep(API_DELAY_SEC)
+        financial_instruction = (
+            "Use one financial amount per sentence, preserving the full printed metric, unit, fiscal period, "
+            "entity and basis. Omit amounts whose period or unit is unclear. "
+            "Include company_name only if the exact company name is printed in the excerpts. "
+            if self.strict_financial else ""
+        )
         prompt = (
             f"Write a memo section '{title}' as structured JSON. "
             f"{self.SYNTHESIS_INSTRUCTION} "
@@ -122,6 +133,7 @@ class AgentLoop:
             "claims (array of {id, text, citation_ids}). "
             "Each claim id like c1, c2. citation_ids must be evidence ids like e1. "
             "If excerpts lack relevant info, say so briefly in narrative and emit few claims.\n\n"
+            f"{financial_instruction}"
             f"Evidence excerpts:\n{context[:20000]}"
         )
         try:
@@ -133,6 +145,13 @@ class AgentLoop:
                 step="agent_generate",
             )
             data = json.loads(resp.text or "{}")
+            name = data.get("company_name")
+            if self.strict_financial and not self.company_name and isinstance(name, str):
+                name = " ".join(name.split())
+                if 2 <= len(name) <= 120 and name.casefold() not in {"unknown", "none", "n/a"} and any(
+                    name.casefold() in " ".join(item.quote.casefold().split()) for item in evidence
+                ):
+                    self.company_name = name
             claims = []
             for i, raw in enumerate(data.get("claims", [])):
                 text = (raw.get("text") or "").strip()
