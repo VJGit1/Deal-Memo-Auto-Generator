@@ -24,7 +24,7 @@ def load_job_memo(api_url: str, job_id: UUID) -> MemoOutput:
     except httpx.RequestError:
         raise ValueError("Could not reach the local DMAG API. Start DMAG and try again.") from None
 
-    if response.status_code == 202:
+    if response.status_code in (202, 409):
         raise ValueError("This job is still running. Try again after DMAG finishes.")
     if response.status_code == 404:
         raise ValueError("This job was not found or has expired. Copy the job ID from DMAG.")
