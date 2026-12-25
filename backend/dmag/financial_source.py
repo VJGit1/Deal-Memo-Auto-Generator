@@ -217,6 +217,10 @@ def _build_evidence(
         status = "historical"
     else:
         status = None
+    if entity is None and source.kind == "table" and source.row_label:
+        first_cell = (quote.split(" | ") or [""])[0].strip()
+        if first_cell and not _same_label(first_cell, source.row_label) and not _NUMBER.fullmatch(first_cell):
+            entity = first_cell
     evidence = FinancialEvidence(
         metric_name=source.row_label or "",
         value=raw_value,
@@ -238,6 +242,16 @@ def _build_evidence(
 
 
 def _table_source(proposal: ProposedFigure, chunk: DocChunk) -> tuple[str, str, str, FinancialSource]:
+    try:
+        return _row_metric_table_source(proposal, chunk)
+    except ValueError as row_error:
+        try:
+            return _column_metric_table_source(proposal, chunk)
+        except ValueError:
+            raise row_error
+
+
+def _table_cell(proposal: ProposedFigure, chunk: DocChunk):
     row_index = proposal.row - 1
     col_index = (proposal.column or 0) - 1
     if not 0 <= row_index < len(chunk.rows) or not 0 <= col_index < len(chunk.rows[row_index]):
@@ -248,6 +262,11 @@ def _table_source(proposal: ProposedFigure, chunk: DocChunk) -> tuple[str, str, 
         # A plain four-digit amount can be a value if the table headers prove it.
         if not re.fullmatch(r"\d{4}", cell.text):
             raise ValueError("The selected cell does not contain a financial value.")
+    return row_index, col_index, row, cell
+
+
+def _row_metric_table_source(proposal: ProposedFigure, chunk: DocChunk) -> tuple[str, str, str, FinancialSource]:
+    row_index, col_index, row, cell = _table_cell(proposal, chunk)
     labels = []
     label_cell_for_bbox = None
     for label_cell in row[:col_index]:
@@ -321,6 +340,63 @@ def _table_source(proposal: ProposedFigure, chunk: DocChunk) -> tuple[str, str, 
     )
 
 
+def _unique_period_from_headers_and_context(
+    chunk: DocChunk, row_index: int, col_index: int,
+) -> tuple[str, str, tuple[float, float, float, float] | None]:
+    found: list[tuple[str, str, tuple[float, float, float, float] | None]] = []
+    for header in chunk.rows[:row_index]:
+        if col_index < len(header) and (match := _PERIOD.search(header[col_index].text)):
+            found.append((match[0], header[col_index].text, header[col_index].bbox))
+        row_matches = [(match, cell) for cell in header if (match := _PERIOD.search(cell.text))]
+        keys = {_period_key(match[0]) for match, _ in row_matches}
+        if len(keys) == 1:
+            match, cell = row_matches[0]
+            found.append((match[0], cell.text, cell.bbox))
+    context_matches = list(_PERIOD.finditer(chunk.context))
+    context_keys = {_period_key(match[0]) for match in context_matches}
+    if len(context_keys) == 1:
+        match = context_matches[0]
+        found.append((match[0], match[0], None))
+    keys = {_period_key(period) for period, _, _ in found if _period_key(period)}
+    if len(keys) != 1:
+        raise ValueError("No period header could be tied to the selected column.")
+    return next(item for item in found if _period_key(item[0]) in keys)
+
+
+def _column_metric_table_source(proposal: ProposedFigure, chunk: DocChunk) -> tuple[str, str, str, FinancialSource]:
+    row_index, col_index, row, cell = _table_cell(proposal, chunk)
+    metric_cell = None
+    header_context = []
+    for header in chunk.rows[row_index - 1::-1]:
+        if col_index >= len(header) or not header[col_index].text:
+            continue
+        heading = header[col_index].text
+        header_context.append(heading)
+        if _same_label(heading, proposal.metric_name):
+            metric_cell = header[col_index]
+            break
+    if metric_cell is None:
+        raise ValueError("The proposed metric does not match the selected row label.")
+    period, period_label, period_bbox = _unique_period_from_headers_and_context(chunk, row_index, col_index)
+    entity = row[0].text if row[0].text and not _NUMBER.fullmatch(row[0].text) and not _PERIOD.search(row[0].text) else ""
+    markers = _FOOTNOTE.findall(period_label) + _FOOTNOTE.findall(metric_cell.text)
+    table_context = [
+        line for line in chunk.context.splitlines()
+        if not _FOOTNOTE.match(line.strip()) or any(line.lstrip().startswith(marker) for marker in markers)
+    ]
+    extra = [entity] if entity and not _same_label(entity, proposal.metric_name) else []
+    context = "\n".join(dict.fromkeys(part for part in (*table_context, *header_context, *extra) if part))
+    quote = " | ".join(c.text for c in row)
+    source = FinancialSource(
+        chunk_id=chunk.chunk_id, sheet=chunk.sheet, cell=cell.address, bbox=cell.bbox,
+        kind="table",
+        row_label_bbox=metric_cell.bbox,
+        period_label_bbox=period_bbox,
+        row_label=metric_cell.text, period_label=period_label, context=context,
+    )
+    return cell.text, period, quote, source
+
+
 def _text_source(proposal: ProposedFigure, chunk: DocChunk) -> tuple[str, str, str, FinancialSource]:
     lines = chunk.text.split("\n")
     index = proposal.row - 1
@@ -328,7 +404,14 @@ def _text_source(proposal: ProposedFigure, chunk: DocChunk) -> tuple[str, str, s
         raise ValueError("The proposed source line is outside the supplied text.")
     # Confirm a contiguous quote and examine the whole sentence for competing periods or values.
     target = _compact(proposal.quote)
-    source_lines = " ".join(lines[index:index + 3])
+    joined: list[str] = []
+    for line in lines[index:]:
+        joined.append(line)
+        if target and target in _compact(" ".join(joined)):
+            break
+        if len(joined) >= 8:
+            break
+    source_lines = " ".join(joined) if joined else " ".join(lines[index:index + 3])
     sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z])", source_lines)
     candidates = [sentence for sentence in sentences if target and target in _compact(sentence)]
     if len(candidates) != 1:
@@ -341,36 +424,45 @@ def _text_source(proposal: ProposedFigure, chunk: DocChunk) -> tuple[str, str, s
         match for match in _NUMBER.finditer(sentence)
         if all(match.end() <= period.start() or match.start() >= period.end() for period in periods)
     ]
-    if len(periods) != 1 or len(amounts) != 1:
-        raise ValueError("The passage must unambiguously associate one amount with one period.")
     label = re.search(rf"(?<!\w){re.escape(proposal.metric_name.strip())}(?!\w)", sentence, re.I)
     if label is None or not proposal.metric_name.strip():
         raise ValueError("The proposed metric is absent from the passage.")
-    amount = amounts[0]
-    period = periods[0]
-    start, end = sorted((label.span(), amount.span()))
-    between = sentence[start[1]:end[0]]
-    if start[1] <= period.start() < end[0]:
-        between = between.replace(period[0], "", 1)
-    if _CONNECTORS.sub("", between):
-        raise ValueError("The quote does not directly associate the proposed metric and amount.")
-    if period.end() <= start[0]:
-        period_gap = sentence[period.end():start[0]]
-    elif period.start() >= end[1]:
-        period_gap = sentence[end[1]:period.start()]
-    else:
-        period_gap = ""
-    if _CONNECTORS.sub("", period_gap):
+    matching_amounts = [
+        match for match in amounts if _canonical_value(match[0]) == _canonical_value(proposal.value)
+    ]
+    matching_periods = [
+        match for match in periods if _period_key(match[0]) == _period_key(proposal.fiscal_year)
+    ]
+    if len(matching_amounts) != 1 or len(matching_periods) != 1:
+        raise ValueError("The passage must unambiguously associate one amount with one period.")
+    amount = matching_amounts[0]
+    period = matching_periods[0]
+    start, end = sorted((amount.span(), period.span()))
+    gap = sentence[start[1]:end[0]]
+    for other in (*amounts, *periods, label):
+        if other is amount or other is period:
+            continue
+        if start[1] <= other.start() < end[0]:
+            gap = gap.replace(other[0], "", 1)
+    if _CONNECTORS.sub("", gap):
         raise ValueError("The quote does not directly associate the proposed period and amount.")
+    if len(amounts) == 1:
+        start, end = sorted((label.span(), amount.span()))
+        between = sentence[start[1]:end[0]]
+        if start[1] <= period.start() < end[0]:
+            between = between.replace(period[0], "", 1)
+        if _CONNECTORS.sub("", between):
+            raise ValueError("The quote does not directly associate the proposed metric and amount.")
     bbox = None
     if chunk.line_boxes:
-        boxes = chunk.line_boxes[index:index + 3]
+        boxes = chunk.line_boxes[index:index + max(len(joined), 1)]
         if sentence in lines[index]:
             boxes = boxes[:1]
-        bbox = (
-            min(b[0] for b in boxes), min(b[1] for b in boxes),
-            max(b[2] for b in boxes), max(b[3] for b in boxes),
-        )
+        if boxes:
+            bbox = (
+                min(b[0] for b in boxes), min(b[1] for b in boxes),
+                max(b[2] for b in boxes), max(b[3] for b in boxes),
+            )
     return amount[0].strip(), period[0], sentence, FinancialSource(
         chunk_id=chunk.chunk_id, line=chunk.first_line + index, bbox=bbox,
         row_label=label[0], period_label=period[0], context=sentence, kind="prose",
@@ -474,24 +566,98 @@ def local_financial_figures(chunk: DocChunk) -> list[FinancialEvidence]:
                     # A usable value still needs an explicit unit or currency in this path.
                     if figure.currency or figure.unit:
                         figures.append(figure)
+        figures.extend(_metric_column_figures(chunk))
         return figures
     figures.extend(dated_prose_figures(chunk))
-    for index, line in enumerate(chunk.text.splitlines(), 1):
-        for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z])", line):
-            periods = list(_PERIOD.finditer(sentence))
-            labeled_amounts = [
-                match for match in _NUMBER.finditer(sentence)
-                if _SYMBOL.search(match[0]) or _CURRENCY_CODE.search(match[0]) or "%" in match[0]
-            ]
-            labels = list(_STANDALONE_METRIC.finditer(sentence))
-            if len(periods) != 1 or len(labeled_amounts) != 1 or len(labels) != 1:
-                continue
+    for start_line, sentence in _joined_sentences(chunk.text):
+        periods = list(_PERIOD.finditer(sentence))
+        labeled_amounts = [
+            match for match in _NUMBER.finditer(sentence)
+            if _SYMBOL.search(match[0]) or _CURRENCY_CODE.search(match[0]) or "%" in match[0]
+        ]
+        labels = list(_STANDALONE_METRIC.finditer(sentence))
+        if not periods or not labeled_amounts or len(labels) != 1:
+            continue
+        if len(periods) == 1 and len(labeled_amounts) == 1:
+            pairs = [(labeled_amounts[0], periods[0])]
+        elif len(periods) == len(labeled_amounts):
+            pairs = list(zip(labeled_amounts, periods))
+        else:
+            continue
+        for amount, period in pairs:
             proposal = ProposedFigure(
-                chunk_id=chunk.chunk_id, row=index, metric_name=labels[0][0],
-                fiscal_year=periods[0][0], value=labeled_amounts[0][0].strip(), quote=sentence.strip(),
+                chunk_id=chunk.chunk_id, row=start_line, metric_name=labels[0][0],
+                fiscal_year=period[0], value=amount[0].strip(), quote=sentence.strip(),
             )
             try:
                 figures.append(verify_figure(proposal, chunk))
             except ValueError:
                 continue
+    return figures
+
+
+def _joined_sentences(text: str) -> list[tuple[int, str]]:
+    """Yield (1-based starting line, sentence) after joining wrapped lines."""
+    sentences: list[tuple[int, str]] = []
+    current: list[str] = []
+    start = 1
+    for index, line in enumerate(text.splitlines(), 1):
+        if not current:
+            start = index
+        stripped = line.strip()
+        if not stripped:
+            if current:
+                sentences.extend(_split_sentences(start, " ".join(current)))
+                current = []
+            continue
+        current.append(stripped)
+        if re.search(r"[.!?]$", stripped):
+            sentences.extend(_split_sentences(start, " ".join(current)))
+            current = []
+    if current:
+        sentences.extend(_split_sentences(start, " ".join(current)))
+    return sentences
+
+
+def _split_sentences(start: int, text: str) -> list[tuple[int, str]]:
+    return [(start, sentence.strip()) for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z])", text) if sentence.strip()]
+
+
+def _metric_column_figures(chunk: DocChunk) -> list[FinancialEvidence]:
+    """Read tables whose column headers are metrics and whose first column is an entity or period."""
+    figures: list[FinancialEvidence] = []
+    for index, heading in enumerate(chunk.rows):
+        metric_cols = [
+            (column, cell.text) for column, cell in enumerate(heading[1:], 2)
+            if cell.text and not _PERIOD.search(cell.text) and not _NUMBER.fullmatch(cell.text)
+            and not _TABLE_QUALIFIER.fullmatch(cell.text) and len(cell.text) < 40
+        ]
+        if len(metric_cols) < 2:
+            continue
+        for row_number in range(index + 1, len(chunk.rows)):
+            row = chunk.rows[row_number]
+            if sum(bool(_PERIOD.fullmatch(cell.text.strip())) for cell in row[1:]) >= 2:
+                break
+            if not row or not row[0].text:
+                continue
+            for column, metric in metric_cols:
+                if len(row) < column or not _NUMBER.fullmatch(row[column - 1].text):
+                    continue
+                try:
+                    period, _, _ = _unique_period_from_headers_and_context(chunk, row_number, column - 1)
+                except ValueError:
+                    continue
+                proposal = ProposedFigure(
+                    chunk_id=chunk.chunk_id, row=row_number + 1, column=column,
+                    metric_name=metric, fiscal_year=period, value=row[column - 1].text,
+                )
+                try:
+                    raw, label, quote, source = _check_source(proposal, chunk)
+                    figure = _build_evidence(chunk, raw, label, quote, source)
+                except ValueError:
+                    continue
+                if figure.currency or figure.unit:
+                    figures.append(figure)
+        if figures:
+            break
     return figures
