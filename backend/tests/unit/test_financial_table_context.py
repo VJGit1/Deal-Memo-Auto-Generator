@@ -3,8 +3,10 @@ from types import SimpleNamespace
 import pytest
 
 from dmag.financial_source import (
-    ProposedFigure, dated_prose_figures, normalized_figure, structured_pdf_figures, verify_figure,
+    ProposedFigure, dated_prose_figures, local_financial_figures, normalized_figure,
+    structured_pdf_figures, verify_figure,
 )
+from dmag.ingest import _prose_grid
 from dmag.ingest import _pdf_page
 from dmag.models import DocChunk, SourceCell
 from dmag.schema import DocumentCoverage
@@ -152,3 +154,46 @@ def test_misnumbered_prose_line_requires_a_unique_verbatim_quote():
     chunk.text = f"{quote}\n{quote}"
     with pytest.raises(ValueError, match="outside the supplied text"):
         verify_figure(proposal, chunk)
+
+
+def test_metric_column_headers_use_entity_rows_and_a_unique_context_period():
+    header = (SourceCell(""), SourceCell("Net revenue"), SourceCell("EBITDA"))
+    stratosphere = (
+        SourceCell("Stratosphere"), SourceCell("197.6", bbox=(80, 40, 90, 50)),
+        SourceCell("42.3", bbox=(100, 40, 110, 50)),
+    )
+    chunk = DocChunk(
+        "", "statement.pdf", 5, "properties",
+        rows=(header, stratosphere), is_table=True, context="2006E Pro Forma ($ in millions)",
+    )
+    figures = local_financial_figures(chunk)
+    assert [(figure.entity, figure.metric_name, normalized_figure(figure)) for figure in figures] == [
+        ("Stratosphere", "Net revenue", 197_600_000),
+        ("Stratosphere", "EBITDA", 42_300_000),
+    ]
+    assert all(figure.fiscal_year == "2006E" for figure in figures)
+
+
+def test_wrapped_prose_sentence_keeps_one_amount_and_period_pair():
+    chunk = DocChunk(
+        "Revenue was $10 million\nin 2024.",
+        "memo.pdf", 2, "prose",
+        line_boxes=((10, 10, 80, 20), (10, 22, 40, 32)),
+    )
+    figures = local_financial_figures(chunk)
+    assert [(figure.metric_name, figure.fiscal_year, normalized_figure(figure)) for figure in figures] == [
+        ("Revenue", "2024", 10_000_000),
+    ]
+
+
+def test_text_strategy_drops_sentence_grids_but_keeps_numeric_tables():
+    prose = [
+        (SourceCell("The company expanded into two new markets during the year."), SourceCell("Additional commentary followed.")),
+        (SourceCell("Management discussed the pipeline at length on this page."), SourceCell("No tabulated amounts appear here.")),
+    ]
+    assert _prose_grid(prose, (0, 0, 400, 700), (0, 0, 400, 800)) is True
+    numeric = [
+        (SourceCell(""), SourceCell("2023"), SourceCell("2024")),
+        (SourceCell("Revenue"), SourceCell("10.0"), SourceCell("12.0")),
+    ]
+    assert _prose_grid(numeric, (40, 80, 300, 140), (0, 0, 400, 800)) is False
