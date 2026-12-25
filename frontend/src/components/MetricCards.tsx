@@ -7,11 +7,15 @@ export function MetricCards({ stats, financial }: { stats: PipelineStats; financ
       ? `${(stats.supported_claim_rate * 100).toFixed(0)}%`
       : "—";
 
+  const comparison = stats.doc_count < 2
+    ? `Not run (${stats.doc_count === 1 ? "1 source" : "no second source"})`
+    : stats.flag_count;
+
   const items = [
     { label: "Documents", value: stats.doc_count },
     { label: "Chunks Indexed", value: stats.chunk_count },
     { label: "Sections", value: stats.section_count },
-    { label: "Flags", value: stats.flag_count },
+    { label: "Cross-document check", value: comparison, warn: stats.doc_count >= 2 && stats.flag_count > 0 },
     { label: "Memo claims grounded", value: claimRate },
     ...(financial
       ? [{

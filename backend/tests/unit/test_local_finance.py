@@ -5,10 +5,27 @@ from fastapi import HTTPException
 
 from api import review
 from dmag.financial import FinancialExtractor
-from dmag.financial_gate import financial_blockers
+from dmag.financial_gate import financial_blockers, financial_status
 from dmag.models import DocChunk, SourceCell
 from dmag.pdf_ocr import _words_from_tsv, raster_regions
 from dmag.schema import Citation, FinancialEvidence, FinancialSource, MemoOutput, MemoSection
+
+
+def test_figures_attach_to_sections_that_cite_their_page():
+    from dmag.pipeline import _attach_financial_evidence
+
+    page_one = _verified_revenue("$5 million", "2024", "rev-2024")
+    page_two = _verified_revenue("$6 million", "2023", "rev-2023")
+    page_two.page_number = 2
+    summary = MemoSection(title="Summary", content="See financials.", confidence_score=1, citations=[Citation(doc="Report.pdf", page=1)])
+    market = MemoSection(title="Market", content="See market notes.", confidence_score=1, citations=[Citation(doc="Report.pdf", page=2)])
+    other = MemoSection(title="Risks", content="Uncited leftover.", confidence_score=1)
+    uncited = _verified_revenue("$1 million", "2021", "rev-2021")
+    uncited.page_number = 9
+    _attach_financial_evidence([summary, market, other], [page_one, page_two, uncited])
+    assert [item.observation_id for item in summary.financial_evidence] == ["rev-2024", "rev-2021"]
+    assert [item.observation_id for item in market.financial_evidence] == ["rev-2023"]
+    assert other.financial_evidence == []
 
 
 def test_local_financial_extractor_reuses_native_table_verification_without_provider(monkeypatch):
@@ -111,6 +128,58 @@ def test_unresolved_financial_items_block_export_until_acknowledged(monkeypatch)
 
     memo.financial_review.append(FinancialReviewItem(document="Report.pdf", page=4, reason="Unreadable"))
     assert not review.export_allowed(job, state)  # a changed open set voids the acknowledgment
+
+
+def _verified_revenue(value, year, observation_id):
+    return FinancialEvidence(
+        metric_name="Revenue", value=value, fiscal_year=year, doc_name="Report.pdf",
+        page_number=1, source_quote=f"Revenue was {value} in {year}.", currency="$", scale=1_000_000,
+        source=FinancialSource(chunk_id="source", period_label=year),
+        observation_id=observation_id, validation_status="verified",
+    )
+
+
+def test_financial_acknowledgment_tracks_open_item_identity(monkeypatch):
+    first = _verified_revenue("$5 million", "2024", "rev-2024")
+    second = _verified_revenue("$6 million", "2023", "rev-2023")
+    first.validation_status = "unresolved"
+    section = MemoSection(
+        title="Summary", content="Overview only.", confidence_score=1, financial_evidence=[first, second],
+    )
+    memo = MemoOutput(company_name="Report", sections=[section], strict_financial_validation=True)
+    status = financial_status(memo)
+    job = SimpleNamespace(result={"memo": memo.model_dump()})
+    monkeypatch.setattr(review, "get_memo", lambda _: memo)
+    state = {
+        "sections": {"Summary": {}},
+        "financial_acknowledgment": {"reason": "Charts only", "signature": status["signature"]},
+    }
+    assert review.export_allowed(job, state)
+
+    first.validation_status = "verified"
+    second.validation_status = "unresolved"
+    assert financial_status(memo)["open_items"] == 1
+    assert not review.export_allowed(job, state)
+
+
+def test_multi_amount_sentence_passes_when_each_pair_is_verified():
+    start = _verified_revenue("$10 million", "2022", "rev-2022")
+    end = _verified_revenue("$12 million", "2023", "rev-2023")
+    section = MemoSection(
+        title="Summary",
+        content="Revenue grew from $10 million in 2022 to $12 million in 2023.",
+        confidence_score=1,
+        citations=[Citation(doc="Report.pdf", page=1)],
+        financial_evidence=[start, end],
+    )
+    memo = MemoOutput(company_name="Report", sections=[section], strict_financial_validation=True)
+    assert financial_blockers(memo) == {}
+
+    section.content = "Revenue grew from $10 million in 2022 to $13 million in 2023."
+    assert financial_blockers(memo) == {"Summary": [section.content]}
+
+    section.content = "Revenue grew at a 20% rate from 2022 to 2023."
+    assert financial_blockers(memo) == {}
 
 
 def _single_period_table(page=1, suffix="a"):

@@ -70,6 +70,34 @@ def test_proposed_correction_preserves_printed_value_and_blocks_release(review_a
     assert client.post(f"{url}/export").status_code == 200
 
 
+def test_figure_edit_clears_only_sections_that_use_the_figure(review_api, completed_job):
+    client, url = review_api
+    memo = review.get_memo(completed_job)
+    memo.strict_financial_validation = True
+    financial = memo.sections[0]
+    financial.content = "Revenue was $5 million in 2024."
+    financial.citations = [Citation(doc="document.pdf", page=1)]
+    financial.financial_evidence = [FinancialEvidence(
+        metric_name="Revenue", value="$5 million", fiscal_year="2024", doc_name="document.pdf",
+        page_number=1, source_quote=financial.content, currency="$", scale=1_000_000,
+        source=FinancialSource(chunk_id="source", period_label="2024", bbox=(10, 10, 20, 20)),
+        observation_id="revenue-2024", validation_status="verified",
+    )]
+    memo.sections.append(MemoSection(title="Market", content="The market is fragmented.", confidence_score=1.0))
+    review.set_memo(completed_job, memo)
+    approvals = {"approvals": [{"title": financial.title}, {"title": "Market"}]}
+    assert client.post(f"{url}/approve", json=approvals).status_code == 200
+
+    edited = client.patch(
+        f"{url}/financial-evidence/revenue-2024",
+        json={"action": "reject", "reason": "Printed total is a subtotal."},
+    )
+    assert edited.status_code == 200
+    sections = edited.json()["review_state"]["sections"]
+    assert sections[financial.title]["approved"] is False
+    assert sections["Market"]["approved"] is True
+
+
 def test_narrative_edit_blocks_export_and_reextracts_claims(review_api, monkeypatch):
     client, url = review_api
     title = "Executive Summary"
@@ -145,6 +173,8 @@ def test_review_edits_leave_published_versions_intact(review_api, completed_job)
     completed_job.result["output_docx"] = str(completed_job.output_dir / exported.json()["docx"])
     edited = client.patch(f"{url}/sections/{title}", json={"content": "New draft text."})
     assert edited.status_code == 200
+    assert client.get(v1_json).content == published_json.content
+    assert client.post(f"{url}/export").status_code == 403
     assert client.post(f"{url}/approve", json=approvals).status_code == 200
 
     second_export = client.post(f"{url}/export")
@@ -154,6 +184,14 @@ def test_review_edits_leave_published_versions_intact(review_api, completed_job)
     assert client.get(v1_docx).content == published_docx.content
     assert client.get(second_export.json()["download_urls"]["json"]).json()["sections"][0]["content"] == "New draft text."
     assert client.get(f"{url}/download/json?version=99").status_code == 404
+
+
+def test_result_returns_conflict_while_pipeline_is_running(completed_job):
+    client = TestClient(main.app)
+    completed_job.status = "running"
+    response = client.get(f"/api/pipeline/{completed_job.job_id}/result")
+    assert response.status_code == 409
+    assert "still running" in response.json()["detail"]
 
 
 def test_worker_retains_custom_template_for_review_export(review_api, completed_job, monkeypatch):

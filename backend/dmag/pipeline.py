@@ -150,16 +150,7 @@ def run_pipeline(
     if all_evidence is None:
         all_evidence = extractor.extract(chunks)
 
-    fin_keywords = ("financial", "metric", "kpi", "figure", "performance", "historical", "accounting")
-    attached = False
-    for sec in sections:
-        if any(kw in sec.title.lower() for kw in fin_keywords):
-            sec.financial_evidence = all_evidence
-            attached = True
-            break
-
-    if not attached and sections and all_evidence:
-        sections[0].financial_evidence = all_evidence
+    _attach_financial_evidence(sections, all_evidence)
 
     if extractor.escalation["calls"]:
         esc = extractor.escalation
@@ -286,6 +277,38 @@ def run_pipeline(
         supported_claim_rate=supported_claim_rate,
         log=log,
     )
+
+
+def _attach_financial_evidence(sections: list[MemoSection], all_evidence) -> None:
+    """Copy each figure onto every section that cites its source page.
+
+    Uncited figures stay on the first financially titled section, or the first
+    section, so the review ledger remains complete without dropping evidence.
+    """
+    if not sections:
+        return
+    by_page: dict[tuple[str, int], list] = {}
+    for figure in all_evidence:
+        by_page.setdefault((figure.doc_name, figure.page_number), []).append(figure)
+
+    assigned: set[tuple[str, int]] = set()
+    for section in sections:
+        cited = {(citation.doc, citation.page) for citation in section.citations}
+        matched = [figure for key, figures in by_page.items() if key in cited for figure in figures]
+        if matched:
+            assigned.update((figure.doc_name, figure.page_number) for figure in matched)
+        section.financial_evidence = matched
+
+    leftover = [figure for key, figures in by_page.items() if key not in assigned for figure in figures]
+    if leftover:
+        keywords = ("financial", "metric", "kpi", "figure", "performance", "historical", "accounting")
+        target = next((section for section in sections if section.financial_evidence), None)
+        if target is None:
+            target = next(
+                (section for section in sections if any(keyword in section.title.lower() for keyword in keywords)),
+                sections[0],
+            )
+        target.financial_evidence = list(target.financial_evidence) + leftover
 
 
 def _aggregate_supported_claim_rate(sections: list[MemoSection]) -> float:
