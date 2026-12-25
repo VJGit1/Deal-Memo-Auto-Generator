@@ -77,7 +77,7 @@ def _require_job(job_id: str) -> JobRecord:
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     if job.status in ("pending", "running"):
-        raise HTTPException(status_code=202, detail="Pipeline still running")
+        raise HTTPException(status_code=409, detail="Pipeline still running")
     if job.status == "error":
         raise HTTPException(status_code=500, detail=job.error or "Pipeline failed")
     if not job.result or "memo" not in job.result:
@@ -350,8 +350,9 @@ async def edit_financial_evidence(job_id: str, observation_id: str, body: Financ
     _, memo.flags = reconciler.reconcile(evidence)
     memo.financial_comparison_pairs = reconciler.comparable_pairs
     state = load_review_state(job)
-    for title in state["sections"]:
-        state["sections"][title].update(_default_section_state())
+    for title, section_state in state["sections"].items():
+        if _section_uses_figure(memo, title, figure):
+            section_state.update(_default_section_state())
     _persist_memo(job, memo)
     save_review_state(job, state)
     return review_payload(job, state)
@@ -541,21 +542,39 @@ async def export_versioned(job_id: str) -> dict[str, Any]:
     }
 
 
+def _section_uses_figure(memo: MemoOutput, title: str, figure) -> bool:
+    section = next((item for item in memo.sections if item.title == title), None)
+    if section is None:
+        return False
+    if any(item.observation_id == figure.observation_id for item in section.financial_evidence
+           if figure.observation_id):
+        return True
+    if any(citation.doc == figure.doc_name and citation.page == figure.page_number
+           for citation in section.citations):
+        return True
+    return figure.metric_name.casefold() in section.content.casefold() and str(figure.value) in section.content
+
+
 def resolve_download_path(job: JobRecord, kind: str, version: int | None = None) -> Path:
-    """Resolve docx/json path for download. kind: 'docx' | 'json'. Enforces approval gate."""
+    """Resolve docx/json path for download. kind: 'docx' | 'json'.
+
+    Already-exported versions are immutable snapshots and are served without
+    re-running the current export gate. Unversioned drafts still require a clear gate.
+    """
     state = load_review_state(job)
-    assert_export_allowed(job, state)
-
     out = Path(job.output_dir)
-    ver = version if version is not None else int(state.get("export_version", 0) or 0)
-    if ver == 0 and get_memo(job).strict_financial_validation:
-        raise HTTPException(status_code=404, detail="Create a versioned export first.")
+    recorded = int(state.get("export_version", 0) or 0)
+    ver = version if version is not None else recorded
 
-    if version is not None or ver > 0:
-        if ver < 1 or ver > int(state["export_version"]):
+    if version is not None or recorded > 0:
+        if ver < 1 or ver > recorded:
             raise HTTPException(status_code=404, detail="Export version not found")
         suffix = ".docx" if kind == "docx" else "_metadata.json"
         return out / f"final_memo_v{ver}{suffix}"
+
+    assert_export_allowed(job, state)
+    if get_memo(job).strict_financial_validation:
+        raise HTTPException(status_code=404, detail="Create a versioned export first.")
 
     assert job.result is not None
     if kind == "docx":
