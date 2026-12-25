@@ -231,6 +231,7 @@ def _pdf_page(name: str, number: int, page, coverage: DocumentCoverage, *, lines
     table_lines: set[int] = set()
     try:
         tables = page.find_tables()
+        text_strategy = False
         if not tables:
             extracted, table_lines = _annual_pdf_statement(name, key, number, page, lines)
         if (
@@ -242,6 +243,7 @@ def _pdf_page(name: str, number: int, page, coverage: DocumentCoverage, *, lines
                 "vertical_strategy": "text", "horizontal_strategy": "text",
                 "min_words_vertical": 3,
             })
+            text_strategy = bool(tables)
         for index, table in enumerate(tables, 1):
             matrix = table.extract()
             if not matrix or max(map(len, matrix)) < 2:
@@ -253,6 +255,8 @@ def _pdf_page(name: str, number: int, page, coverage: DocumentCoverage, *, lines
                 )
                 for values, row in zip(matrix, table.rows)
             ]
+            if text_strategy and _prose_grid(rows, table.bbox, getattr(page, "bbox", None)):
+                continue
             # Keep nearby currency/scale labels and footnotes attached to the table.
             above = [line["text"] for line in lines if 0 <= table.bbox[1] - line["bottom"] <= 65]
             below = [line["text"] for line in lines if 0 <= line["top"] - table.bbox[3] <= 65]
@@ -281,6 +285,21 @@ def _pdf_page(name: str, number: int, page, coverage: DocumentCoverage, *, lines
         boxes=[(line["x0"], line["top"], line["x1"], line["bottom"]) for line in lines],
     )
     return chunks + extracted
+
+
+def _prose_grid(rows, table_bbox, page_bbox) -> bool:
+    """Drop text-strategy grids that reconstructed a page of sentences, not a table."""
+    populated = [cell.text for row in rows for cell in row if cell.text]
+    if not populated:
+        return True
+    long_cells = sum(1 for text in populated if len(text.split()) >= 8)
+    if long_cells / len(populated) > 0.4:
+        return True
+    if page_bbox and table_bbox:
+        page_height = page_bbox[3] - page_bbox[1]
+        if page_height > 0 and (table_bbox[3] - table_bbox[1]) > 0.8 * page_height and len(rows) > 12:
+            return True
+    return False
 
 
 def _annual_pdf_statement(
